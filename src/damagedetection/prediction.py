@@ -21,7 +21,7 @@ _device = None
 
 # Original CarDD checkpoint predates <checkpoint>.classes.json
 CARDD_CLASSES = ["dent", "scratch", "crack", "glass shatter", "lamp broken", "tire flat"]
-DEFAULT_CHECKPOINT = "models/damage_detector/maskrcnn_cardd_best.pth"
+DEFAULT_CHECKPOINT = "models/damage_detector/maskrcnn_unified_v3_best.pth"
 
 
 def class_names_for(checkpoint_path):

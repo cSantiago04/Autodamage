@@ -151,6 +151,27 @@ Glass shatter and flat tires are reliable; dents, scratches and especially crack
 -False-postive detections on undamaged areas (especially true for flat tire classifications)  
 -Further improvement and tuning is planned
 
+### Unified damage detector (current model)
+The CarDD-only model works on CarDD-style close-ups but not on everyday photos: on the Humans in the Loop test photos it found 1% of scratches, and it flagged damage on 45 of 60 photos of undamaged cars. Retrained on a merged dataset (`python -m src.damagedetection.build_damage_dataset`):
+-**Sources:** CarDD + Humans in the Loop damage labels (814 photos of everyday damaged cars) + 400 undamaged Carparts-seg photos as negatives (no annotations), so the model learns what intact glass and panels look like  
+-**Unified classes:** scratch, paint damage (paint chip / flaking / corrosion), dent, crack, broken (lamp broken / glass shatter / broken part; the part model says *which* part broke), missing part, tire flat  
+-**Training:** fine-tuned from the CarDD checkpoint, 6 epochs (3 at LR 0.005, then 0.0005, 5e-5, 5e-6), best val loss 0.599  
+```
+python -m src.damagedetection.train --data-root data/damage_unified --img-dir-pattern ".." --include-empty --init-from models/damage_detector/maskrcnn_cardd_best.pth --checkpoint models/damage_detector/maskrcnn_unified_best.pth --epochs 6 --lr-step-size 4
+python -m src.damagedetection.evaluate_map --data-root data/damage_unified --img-dir-pattern ".." --split test_hitl --checkpoint models/damage_detector/maskrcnn_unified_v3_best.pth
+```
+(The run was interrupted twice and resumed from its best checkpoint with `--init-from`; the final model is `maskrcnn_unified_v3_best.pth`.)
+
+| Test set | CarDD-only model | Unified model |
+|---|---|---|
+| CarDD test, mask AP (unified classes) | 0.459 | 0.451 |
+| HITL test (everyday damaged cars), mask AP | 0.006 | 0.052 |
+| Undamaged cars: photos with false damage (conf >= 0.5) | 45 / 60 | **2 / 60** |
+
+-False alarms on clean cars are essentially gone, with CarDD accuracy unchanged  
+-Everyday-photo accuracy is up ~9x but still low (scratch recall 7%, paint damage 1%); "missing part" is the best HITL class (mask AP 0.19). HITL is only 624 of the 3,840 training images and its annotation style differs from CarDD (many small, loosely drawn scratches), so it's underweighted  
+-On damaged-car photos it still adds some false positives (e.g. a "dent" on an intact rear quarter panel) and can draw one oversized dent mask over a whole crumpled area  
+
 ## Stage 2b: Part Detection + Repair Action
 CarDD labels damage type but not *which part* is damaged, and the cost stage needs the part and the likely repair.
 ### Part detection
@@ -191,7 +212,7 @@ Per part (fine-tuned): front bumper 94%, front door 92%, back bumper 92%, hood 9
 
 **Repair actions vs. 100 hand labels:** 56% with extent rules alone -> 69% with collision context -> **71%** with the fine-tuned part model (crack 80%, dent 60%, scratch 60%, lamp / glass 100%, tire 80%).
 
-**Remaining weak spot: the damage detector.** On real photos it still produces false positives on intact glass (a "dent" covering an undamaged windshield) and oversized masks, and misses some creases. Next: retrain/extend it (the HITL damage half adds "broken part" / "missing part" labels, direct replace signals CarDD lacks).
+**Remaining weak spot: the damage detector** on everyday photos (see "Unified damage detector" above). The retrained model removed false damage on undamaged cars (45/60 -> 2/60 photos) and the false "dent" on an intact windshield, but recall on everyday scratches and paint damage is still low. Next: oversample the HITL photos during training, and/or train longer on them.
 
 ## Gemma 4 Evaluation (in progress)
 Testing whether a general vision-language model (Gemma 4, run locally via Ollama) can replace or complement the custom models, especially for part + severity labels that CarDD doesn't provide.
