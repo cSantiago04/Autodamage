@@ -3,17 +3,19 @@ pipeline.py
 Orchestrates the full analysis pipeline:
   1. Vehicle: decoded from the VIN (NHTSA vPIC) when one is given. Optionally, an
      identifier suggests the car from the photo ("resnet" or an Ollama vision model)
-  2. Damage detection (Mask R-CNN, trained on CarDD), with masks
+  2. Damage detection (Mask R-CNN: CarDD + Humans in the Loop + undamaged negatives), with masks
   3. Vehicle detection (COCO-pretrained Faster R-CNN): find the vehicle that contains
      the damage and drop detections on other cars
-  4. Part segmentation (Mask R-CNN, trained on Carparts-seg)
+  4. Part segmentation (Mask R-CNN: Carparts-seg, fine-tuned on Humans in the Loop)
   5. Match each damage to its part and choose the repair action (src/damagedetection/repair_action.py)
+  6. Price it (src/costestimation/estimator.py), using the VIN's make for luxury/exotic pricing
 """
 
 from PIL import Image
 
 from src.carclassification import vehicle_detector as detector
 from src.carclassification.vin_decoder import decode_vin
+from src.costestimation.estimator import estimate_from_assessment
 from src.damagedetection import part_prediction
 from src.damagedetection.prediction import load_model as load_damage_model, predict_damage
 from src.damagedetection.repair_action import assess
@@ -69,7 +71,8 @@ def suggest_vehicle(crop: Image.Image):
 def analyze_image(image: Image.Image, vin=None, damage_threshold=0.5, include_masks=False):
     """
     Full pipeline. Returns the vehicle (from the VIN and/or a photo-based suggestion),
-    the target vehicle box, and each damage with its part, extent, and repair action.
+    the target vehicle box, each damage with its part, extent, and repair action, and a
+    cost estimate.
     include_masks=True also returns "damage_masks" (aligned with "damage") and "parts"
     (with masks), for drawing; these aren't JSON-serializable.
     """
@@ -82,13 +85,16 @@ def analyze_image(image: Image.Image, vin=None, damage_threshold=0.5, include_ma
     damage = damage_on_vehicle(damage, target)
     parts = part_prediction.predict_parts(image)
 
+    vehicle = decode_vin(vin) if vin else None
+    assessed = assess(damage, parts)
     result = {
-        "vehicle": decode_vin(vin) if vin else None,
+        "vehicle": vehicle,
         "vehicle_suggestion": suggest_vehicle(detector.crop_vehicle(image, target)) if _car_identifier else None,
         "vehicle_found": target is not None,
         "vehicle_box": target,
         "parts_detected": sorted({p["part"] for p in parts}),
-        "damage": assess(damage, parts),
+        "damage": assessed,
+        "estimate": estimate_from_assessment(assessed, vehicle),
     }
     if include_masks:
         result["damage_masks"] = [d["mask"] for d in damage]

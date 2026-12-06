@@ -94,7 +94,7 @@ def draw_damage(image, damage, masks):
 
 def analyze(image, vin, threshold):
     if image is None:
-        return None, None, [], "Upload a photo first."
+        return None, None, [], [], "Upload a photo first."
     image = image.convert("RGB")
     image.thumbnail((MAX_SIDE, MAX_SIDE))
 
@@ -129,8 +129,21 @@ def analyze(image, vin, threshold):
                      "(broken lamp / shattered glass, or 4+ separate damages).")
     notes.append(f"**Parts detected:** {', '.join(p.replace('_', ' ') for p in r['parts_detected']) or 'none'}")
 
+    est = r["estimate"]
+    cost_rows = [[", ".join(f"#{i}" for i in li["damage_ids"]),
+                  " ".join(li["location"] + [li["part"].replace("_", " ")]),
+                  li["action"], f"${li['total'][0]:,} - ${li['total'][1]:,}"]
+                 for li in est["line_items"]]
+    if est["line_items"]:
+        lo, hi = est["total"]
+        rate = est["assumptions"]["labor_rate_per_hour"]
+        notes.insert(0, f"## Estimated repair cost: ${lo:,} - ${hi:,}\n"
+                        f"_{est['vehicle_class']} vehicle, labor ${rate[0]}-${rate[1]}/hr. {est['disclaimer']}_")
+    for w in est["warnings"]:
+        notes.append(f"_Estimate note: {w}_")
+
     return (draw_damage(image, r["damage"], r["damage_masks"]), draw_parts(image, r["parts"]),
-            rows, "\n\n".join(notes))
+            rows, cost_rows, "\n\n".join(notes))
 
 
 def build_ui():
@@ -155,9 +168,11 @@ def build_ui():
                     with gr.Tab("Parts"):
                         out_parts = gr.Image(label="Detected parts")
                 notes = gr.Markdown()
+                cost_table = gr.Dataframe(headers=["damage", "part", "repair", "estimate"],
+                                          label="Cost estimate (one line per repaired part)", wrap=True)
                 table = gr.Dataframe(headers=["#", "damage", "conf", "part", "extent", "repair", "why"],
                                      label="Damage list", wrap=True)
-        btn.click(analyze, inputs=[img, vin, thr], outputs=[out_dmg, out_parts, table, notes])
+        btn.click(analyze, inputs=[img, vin, thr], outputs=[out_dmg, out_parts, table, cost_table, notes])
     return demo
 
 

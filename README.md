@@ -238,20 +238,22 @@ Zero-shot gemma4:e4b on 200 images of the same Stanford Cars test split:
 On 3 real damaged-car photos (Civic Si coupe, Altima coupe, Acura RSX, none of which are in Stanford Cars) the ResNet got 0/3; Gemma and Qwen2.5-VL got 3/3 makes but only 1/3 models.
 **Decision:** identifying the exact car from a photo isn't reliable enough for pricing, so the app gets the vehicle from its **VIN** (decoded with NHTSA's free vPIC API, `src/carclassification/vin_decoder.py`). A vision model can still pre-fill a guess for the user to confirm.
 
-## Stage 3 (in progress): Cost Estimation
-Turns the damage list (part + damage type + severity + likely repair) into a low/high repair cost range.
+## Stage 3: Cost Estimation
+Turns the detected damage (part + repair action + extent) into a low/high repair cost range. Connected end to end: **photo (+ VIN) -> damage -> part -> repair action -> $ range**, shown in the demo page.
 ### Approach
 -No public dataset of labeled repair costs exists, so v1 is rules-based, structured like a real body-shop estimate: labor hours x labor rate + parts + paint materials (billed per refinish hour), with flat prices for paintless dent repair, windshield chips, tire plugs, etc.  
--Free-text part names are mapped to ~18 canonical parts (e.g. "driver front door" -> door, front-left)  
--Multiple damages on one panel are merged into one repair at the worst severity (the panel is painted once)  
--Repair action comes from Gemma's `likely_repair` when given, otherwise a default by damage type + severity  
--Luxury/exotic makes scale part and labor costs  
+-**From the vision pipeline** (`estimate_from_assessment`): each part-model class maps to a price-table part (e.g. `quarter_panel`, `back_glass` -> rear window, `mirror` -> side mirror); the repair action comes straight from `repair_action.py`; the part's damaged extent picks the size bucket for repair hours (< 5% minor, < 20% moderate, else severe). A flat tire is priced as the tire  
+-Multiple damages on the **same physical part** (same part mask) are merged into one repair at the most work any of them needs, so a panel is repaired and painted once; two different doors stay separate lines  
+-The VIN's make sets the vehicle class (luxury / exotic makes scale part and labor costs); without a VIN the car is priced as standard, with a note  
+-Damage that couldn't be matched to a part is listed but not priced  
 -Every number is a [low, high] range, so the output is always a range  
+-The older `estimate_repair` (free-text part names, e.g. from Gemma's `describe_damage --estimate`) still works  
 ### Caveat
 The numbers in `src/costestimation/cost_tables.json` are rough ballpark assumptions, **not sourced data**. They need calibrating against real repair quotes. Edit the JSON to change them; no code changes needed.
+Detection errors flow straight into dollars: on one test photo a false "dent" on an intact rear quarter panel became the single most expensive line ($1,005-$3,780), because replacing a quarter panel is major bodywork.
 ### Run
 ```
-python -m src.costestimation.estimator                              # demo estimate
-python -m src.gemma.describe_damage "data/Test Images" --estimate   # photo -> damage -> cost
+python -m src.app                                                   # demo page with the estimate
+python -m src.costestimation.estimator                              # standalone demo estimate
 python -m pytest tests/
 ```

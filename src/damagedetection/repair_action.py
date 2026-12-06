@@ -69,28 +69,30 @@ def assign_part(damage_mask, parts, min_overlap=0.2):
         overlap: fraction of the damage on that part
         extent: fraction of that part covered by the damage
         also_on: other parts that hold >= min_overlap of the damage (damage spanning panels)
+        part_index: index of the matched part in `parts` (which physical panel), or None
     """
     damage_area = int(damage_mask.sum())
     if damage_area == 0 or not parts:
-        return {"part": None, "overlap": 0.0, "extent": None, "also_on": []}
+        return {"part": None, "overlap": 0.0, "extent": None, "also_on": [], "part_index": None}
 
     scored = []
-    for p in parts:
+    for i, p in enumerate(parts):
         inter = int(np.logical_and(damage_mask, p["mask"]).sum())
         if inter:
-            scored.append((inter / damage_area, inter / max(int(p["mask"].sum()), 1), p["part"]))
+            scored.append((inter / damage_area, inter / max(int(p["mask"].sum()), 1), p["part"], i))
     scored.sort(reverse=True)
 
     hits = [s for s in scored if s[0] >= min_overlap]
     if not hits:
         return {"part": None, "overlap": round(scored[0][0], 3) if scored else 0.0,
-                "extent": None, "also_on": []}
-    overlap, extent, name = hits[0]
+                "extent": None, "also_on": [], "part_index": None}
+    overlap, extent, name, index = hits[0]
     return {
         "part": name,
         "overlap": round(overlap, 3),
         "extent": round(min(extent, 1.0), 4),
         "also_on": sorted({h[2] for h in hits[1:] if h[2] != name}),
+        "part_index": index,
     }
 
 

@@ -71,13 +71,15 @@ class DamageDataset(Dataset):
     Returns (image, target) pairs, where target is a dictionary containing 'boxes', 'labels', and 'masks', 'image_idx', 'area', 'iscrowd'.
     """
 
-    def __init__(self, coco_data, img_dir, transform=None, include_empty=False):
+    def __init__(self, coco_data, img_dir, transform=None, include_empty=False, oversample=None):
         """
         Args:
             coco_data (dict): COCO-format annotations loaded from a JSON file.
             img_dir (str): Directory containing the images.
             transform (callable, optional): A function/transform to apply to the images and targets.
             include_empty (bool): Keep images with no annotations (negative examples).
+            oversample (dict, optional): {image "source" tag: factor}; images from that source
+                appear factor times per epoch (e.g. {"hitl": 3}).
         """
         self.img_dir = img_dir
         self.transform = transform
@@ -91,6 +93,12 @@ class DamageDataset(Dataset):
 
         self.image_ids = [img_id for img_id in self.images
                           if include_empty or img_id in self.annotations_by_image]
+        if oversample:
+            extra = []
+            for img_id in self.image_ids:
+                factor = oversample.get(self.images[img_id].get("source"), 1)
+                extra += [img_id] * (factor - 1)
+            self.image_ids += extra
 
     def __len__(self):
         """
@@ -160,7 +168,7 @@ def collate_fn(batch):
     return tuple(zip(*batch))
 
 def get_dataloaders(data_root="data/CarDD_release/CarDD_release/CarDD_COCO", batch_size=4,
-                    img_dir_pattern="{split}2017", include_empty=False):
+                    img_dir_pattern="{split}2017", include_empty=False, oversample=None):
     """
     Builds train/val/test DataLoaders for any COCO-format segmentation dataset laid out as
     <data_root>/annotations/instances_<split>2017.json (CarDD's layout). Used for both
@@ -172,6 +180,7 @@ def get_dataloaders(data_root="data/CarDD_release/CarDD_release/CarDD_COCO", bat
         img_dir_pattern (str): Image folder for each split, relative to data_root.
             "{split}2017" for CarDD, "images/{split}" for Carparts-seg.
         include_empty (bool): Keep images without annotations (negatives) in train/val/test.
+        oversample (dict, optional): {source tag: factor} for the TRAIN split only.
 
     Returns:
         tuple: (train_loader, val_loader, test_loader, category_names) where each loader is a DataLoader and category_names is a dictionary mapping category IDs to names.
@@ -184,7 +193,7 @@ def get_dataloaders(data_root="data/CarDD_release/CarDD_release/CarDD_COCO", bat
 
     img_dir = lambda split: os.path.join(data_root, img_dir_pattern.format(split=split))
     train_dataset = DamageDataset(train_coco, img_dir("train"), transform=get_transform(train=True),
-                                  include_empty=include_empty)
+                                  include_empty=include_empty, oversample=oversample)
     val_dataset = DamageDataset(val_coco, img_dir("val"), transform=get_transform(train=False),
                                 include_empty=include_empty)
     test_dataset = DamageDataset(test_coco, img_dir("test"), transform=get_transform(train=False),

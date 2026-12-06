@@ -109,3 +109,61 @@ def test_low_never_exceeds_high_for_every_part_action_severity():
 
 def test_empty_input():
     assert estimate_repair([])["total"] == [0, 0]
+
+
+# --- pricing the vision pipeline's output ---------------------------------------
+
+from src.costestimation.estimator import MODEL_PART_TO_COST, estimate_from_assessment, size_class
+from src.damagedetection.convert_carparts import PART_CLASSES as CARPARTS_CLASSES
+from src.damagedetection.convert_hitl import PART_CLASSES as HITL_CLASSES
+
+
+def assessed(part, action, extent=0.1, damage_type="dent", part_index=0):
+    return {"part": part, "part_index": part_index, "extent": extent,
+            "damage_type": damage_type, "repair_action": action}
+
+
+def test_every_part_model_class_has_a_price_entry():
+    for name in set(CARPARTS_CLASSES) | set(HITL_CLASSES):
+        key, _ = MODEL_PART_TO_COST[name]
+        assert key in T["parts"], name
+
+
+def test_size_class_from_extent():
+    assert [size_class(x) for x in (0.01, 0.10, 0.50, None)] == ["minor", "moderate", "severe", "moderate"]
+
+
+def test_damage_on_same_panel_priced_once_at_most_work():
+    est = estimate_from_assessment([assessed("hood", "refinish only", 0.02, "scratch"),
+                                    assessed("hood", "replace", 0.6, "dent")])
+    assert len(est["line_items"]) == 1
+    li = est["line_items"][0]
+    assert li["action"] == "replace" and li["damage_ids"] == [1, 2]
+
+
+def test_two_physical_doors_are_separate_lines():
+    est = estimate_from_assessment([assessed("front_door", "repair and refinish", part_index=0),
+                                    assessed("front_door", "repair and refinish", part_index=3)])
+    assert len(est["line_items"]) == 2
+
+
+def test_flat_tire_priced_as_tire_plug():
+    est = estimate_from_assessment([assessed("wheel", "repair", 0.9, "tire flat")])
+    li = est["line_items"][0]
+    assert li["part"] == "tire" and li["total"] == [20, 50]
+
+
+def test_unmatched_damage_is_listed_not_priced():
+    est = estimate_from_assessment([assessed(None, "replace", None, part_index=None),
+                                    assessed("hood", "replace")], vehicle={"make": "HONDA"})
+    assert est["unpriced"] == [1] and len(est["line_items"]) == 1
+    assert any("#1" in w for w in est["warnings"])
+
+
+def test_vin_make_drives_vehicle_class_and_missing_make_warns():
+    damages = [assessed("fender", "replace", 0.5)]
+    std = estimate_from_assessment(damages, vehicle={"make": "HONDA"})
+    lux = estimate_from_assessment(damages, vehicle={"make": "MERCEDES-BENZ"})
+    assert (std["vehicle_class"], lux["vehicle_class"]) == ("standard", "luxury")
+    assert std["total"][1] < lux["total"][1]
+    assert any("VIN" in w for w in estimate_from_assessment(damages)["warnings"])

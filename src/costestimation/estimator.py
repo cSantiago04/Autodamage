@@ -170,6 +170,37 @@ def price_line(cfg, action, severity, rate, parts_mult, labor_mult, tables):
 
 # ---------------------------------------------------------------- main API ---
 
+def _pricing_context(vehicle, labor_rate, tables):
+    """Vehicle class, its multipliers, and the [low, high] labor rate after the class multiplier."""
+    vclass = classify_vehicle(vehicle, tables)
+    mults = tables["vehicle_class"][vclass]
+    if labor_rate is None:
+        base_rate = tables["labor_rate_per_hour"]
+    elif isinstance(labor_rate, (int, float)):
+        base_rate = [labor_rate, labor_rate]
+    else:
+        base_rate = list(labor_rate)
+    return vclass, mults, _scale(base_rate, mults["labor_multiplier"])
+
+
+def _result(vclass, mults, rate, line_items, warnings, tables, **extra):
+    total = _add(*[li["total"] for li in line_items]) if line_items else [0, 0]
+    return {
+        "vehicle_class": vclass,
+        "line_items": line_items,
+        "total": total,
+        "warnings": warnings,
+        **extra,
+        "assumptions": {
+            "labor_rate_per_hour": [round(rate[0]), round(rate[1])],
+            "paint_materials_per_refinish_hour": tables["paint_materials_per_refinish_hour"],
+            "parts_multiplier": mults["parts_multiplier"],
+        },
+        "disclaimer": "Rough estimate from uncalibrated rule tables. Actual quotes vary by shop, "
+                      "region, parts availability, and hidden damage not visible in the photo.",
+    }
+
+
 def estimate_repair(damages, vehicle=None, labor_rate=None, tables=None):
     """
     Args:
@@ -181,16 +212,7 @@ def estimate_repair(damages, vehicle=None, labor_rate=None, tables=None):
         assumptions, disclaimer.
     """
     tables = tables or load_tables()
-    vclass = classify_vehicle(vehicle, tables)
-    mults = tables["vehicle_class"][vclass]
-
-    if labor_rate is None:
-        base_rate = tables["labor_rate_per_hour"]
-    elif isinstance(labor_rate, (int, float)):
-        base_rate = [labor_rate, labor_rate]
-    else:
-        base_rate = list(labor_rate)
-    rate = _scale(base_rate, mults["labor_multiplier"])
+    vclass, mults, rate = _pricing_context(vehicle, labor_rate, tables)
 
     warnings, unrecognized = [], []
     groups = {}  # (part_key, location) -> merged damage info
@@ -243,23 +265,88 @@ def estimate_repair(damages, vehicle=None, labor_rate=None, tables=None):
 
     if unrecognized:
         warnings.append(f"Not priced (unrecognized parts): {', '.join(unrecognized)}")
+    return _result(vclass, mults, rate, line_items, warnings, tables, unrecognized=unrecognized)
 
-    total = _add(*[li["total"] for li in line_items]) if line_items else [0, 0]
-    return {
-        "vehicle_class": vclass,
-        "line_items": line_items,
-        "total": total,
-        "unrecognized": unrecognized,
-        "warnings": warnings,
-        "assumptions": {
-            "labor_rate_per_hour": [round(rate[0]), round(rate[1])],
-            "paint_materials_per_refinish_hour": tables["paint_materials_per_refinish_hour"],
-            "parts_multiplier": mults["parts_multiplier"],
-        },
-        "disclaimer": "Rough estimate from uncalibrated rule tables. Actual quotes vary by shop, "
-                      "region, parts availability, and hidden damage not visible in the photo.",
-    }
 
+# --------------------------------------------------- from the vision pipeline ---
+
+# Part-segmentation class names (src/damagedetection) -> (cost table key, location)
+MODEL_PART_TO_COST = {
+    "front_bumper": ("bumper", ("front",)), "back_bumper": ("bumper", ("rear",)),
+    "hood": ("hood", ()), "trunk": ("trunk_lid", ()),
+    "front_door": ("door", ("front",)), "back_door": ("door", ("rear",)),
+    "fender": ("fender", ("front",)), "quarter_panel": ("quarter_panel", ("rear",)),
+    "rocker_panel": ("rocker_panel", ()), "roof": ("roof", ()),
+    "headlight": ("headlight", ("front",)), "front_light": ("headlight", ("front",)),
+    "taillight": ("taillight", ("rear",)), "back_light": ("taillight", ("rear",)),
+    "windshield": ("windshield", ()), "front_glass": ("windshield", ()),
+    "back_glass": ("rear_window", ()), "side_window": ("side_window", ()),
+    "mirror": ("side_mirror", ()), "wheel": ("wheel", ()), "grille": ("grille", ()),
+}
+# repair_action.py action names -> internal actions ("repair" = flat tire plug/patch)
+ASSESSED_ACTION_MAP = {**LIKELY_REPAIR_MAP, "repair": "flat_repair"}
+
+
+def size_class(extent):
+    """Fraction of the part damaged -> size bucket used for repair hours / flat prices."""
+    if extent is None:
+        return "moderate"
+    return "minor" if extent < 0.05 else "moderate" if extent < 0.20 else "severe"
+
+
+def estimate_from_assessment(assessed, vehicle=None, labor_rate=None, tables=None):
+    """
+    Prices the output of the vision pipeline (pipeline.analyze_image()["damage"], i.e.
+    repair_action.assess()): each damage already has a part, an extent, and a repair action.
+    Damages on the same physical part (same part_index) are merged into one repair at the
+    most work any of them needs, so a panel is repaired/painted once.
+
+    Args:
+        assessed: list of dicts with part, part_index, extent, damage_type, repair_action.
+        vehicle: optional dict with "make" (e.g. from the VIN decoder) for luxury/exotic pricing.
+    Returns:
+        Same shape as estimate_repair(), plus "unpriced" (damages not matched to a part) and
+        "damage_ids" on each line item (1-based positions in `assessed`).
+    """
+    tables = tables or load_tables()
+    vclass, mults, rate = _pricing_context(vehicle, labor_rate, tables)
+
+    groups, unpriced, warnings = {}, [], []
+    for i, d in enumerate(assessed, start=1):
+        mapped = MODEL_PART_TO_COST.get(d.get("part"))
+        action = ASSESSED_ACTION_MAP.get(d.get("repair_action"))
+        if mapped is None or action is None:
+            unpriced.append(i)
+            continue
+        key, location = mapped
+        size = size_class(d.get("extent"))
+        if d.get("damage_type") == "tire flat":
+            key, size = "tire", "minor"  # priced as the tire, not the wheel; plug unless replaced
+        g = groups.setdefault((d.get("part_index"), key), {
+            "key": key, "location": location, "ids": [], "types": [], "size": size, "action": action})
+        g["ids"].append(i)
+        g["types"].append(d.get("damage_type"))
+        if SEVERITIES.index(size) > SEVERITIES.index(g["size"]):
+            g["size"] = size
+        if ACTION_RANK[action] > ACTION_RANK[g["action"]]:
+            g["action"] = action
+
+    line_items = []
+    for g in groups.values():
+        cfg = tables["parts"][g["key"]]
+        action = resolve_action(cfg, g["action"], g["size"], tables)
+        costs = price_line(cfg, action, g["size"], rate, mults["parts_multiplier"], mults["labor_multiplier"], tables)
+        line_items.append({
+            "part": g["key"], "location": list(g["location"]), "damage_ids": g["ids"],
+            "damage_types": g["types"], "severity": g["size"], "action": ACTION_LABELS[action],
+            **costs, "notes": [cfg["note"]] if "note" in cfg else [],
+        })
+
+    if unpriced:
+        warnings.append(f"Not priced (damage not matched to a car part): #{', #'.join(map(str, unpriced))}")
+    if not (vehicle or {}).get("make"):
+        warnings.append("No vehicle make given (enter a VIN): priced as a standard vehicle.")
+    return _result(vclass, mults, rate, line_items, warnings, tables, unpriced=unpriced)
 
 def format_estimate(est):
     """Human-readable version of estimate_repair()'s output."""
