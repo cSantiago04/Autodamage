@@ -172,6 +172,17 @@ python -m src.damagedetection.evaluate_map --data-root data/damage_unified --img
 -Everyday-photo accuracy is up ~9x but still low (scratch recall 7%, paint damage 1%); "missing part" is the best HITL class (mask AP 0.19). HITL is only 624 of the 3,840 training images and its annotation style differs from CarDD (many small, loosely drawn scratches), so it's underweighted  
 -On damaged-car photos it still adds some false positives (e.g. a "dent" on an intact rear quarter panel) and can draw one oversized dent mask over a whole crumpled area  
 
+**Tried: oversampling the everyday (HITL) photos 3x** (`--oversample "hitl=3"`, HITL = 37% of each epoch instead of 16%; `maskrcnn_unified_os3b_best.pth`). Not adopted:
+
+| | Unified (current) | HITL oversampled 3x |
+|---|---|---|
+| CarDD test, mask AP | **0.451** | 0.442 |
+| HITL test, mask AP | 0.052 | **0.063** |
+| Undamaged cars with false damage | **2 / 60** | 5 / 60 |
+| Detections per HITL photo | 5.2 | 7.2 |
+
+It finds somewhat more everyday damage (scratch recall 7% -> 9%, paint damage 1% -> 4%, missing part AP 0.19 -> 0.25) but adds false positives everywhere, and false positives turn directly into wrong dollars in the estimate. The everyday-photo gap looks like a labeling-style mismatch (HITL draws many small, loose scratch polygons) more than a data-volume problem.
+
 ## Stage 2b: Part Detection + Repair Action
 CarDD labels damage type but not *which part* is damaged, and the cost stage needs the part and the likely repair.
 ### Part detection
@@ -248,8 +259,20 @@ Turns the detected damage (part + repair action + extent) into a low/high repair
 -Damage that couldn't be matched to a part is listed but not priced  
 -Every number is a [low, high] range, so the output is always a range  
 -The older `estimate_repair` (free-text part names, e.g. from Gemma's `describe_damage --estimate`) still works  
+### Calibration
+The numbers in `src/costestimation/cost_tables.json` were first rough guesses; they're now calibrated against published US cost ranges for 17 common jobs (`python -m src.costestimation.calibration`, sources cited per job):
+-Labor $60-105/hr (posted national average ~$75-86/hr, ~$54-105 across states) and paint materials $28-45 per refinish hour  
+-Refinish hours include blending into adjacent panels; "refinish only" jobs include prep time  
+-Part prices adjusted per job (e.g. bumper cover, windshield incl. ADAS recalibration, tire, curb rash)  
+
+| | Before | After |
+|---|---|---|
+| Jobs with estimate midpoint within -25%/+33% of the published midpoint | 10 / 17 | **17 / 17** |
+| Jobs whose range overlaps the published range | 17 / 17 | 17 / 17 |
+
+A test (`test_price_table_stays_calibrated_to_published_ranges`) keeps future table edits inside these bands.
 ### Caveat
-The numbers in `src/costestimation/cost_tables.json` are rough ballpark assumptions, **not sourced data**. They need calibrating against real repair quotes. Edit the JSON to change them; no code changes needed.
+The calibration sources are consumer cost guides, which are broad and sometimes disagree, **not real shop quotes**. Fender and hood replacement still sit on the high side (midpoint ratio ~1.25; their published range comes from one guide). Real calibration would use actual repair quotes. Edit the JSON to change prices; no code changes needed.
 Detection errors flow straight into dollars: on one test photo a false "dent" on an intact rear quarter panel became the single most expensive line ($1,005-$3,780), because replacing a quarter panel is major bodywork.
 ### Run
 ```

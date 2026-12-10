@@ -150,7 +150,7 @@ def test_two_physical_doors_are_separate_lines():
 def test_flat_tire_priced_as_tire_plug():
     est = estimate_from_assessment([assessed("wheel", "repair", 0.9, "tire flat")])
     li = est["line_items"][0]
-    assert li["part"] == "tire" and li["total"] == [20, 50]
+    assert li["part"] == "tire" and li["total"] == T["parts"]["tire"]["flat_repair_cost"]["minor"]
 
 
 def test_unmatched_damage_is_listed_not_priced():
@@ -167,3 +167,13 @@ def test_vin_make_drives_vehicle_class_and_missing_make_warns():
     assert (std["vehicle_class"], lux["vehicle_class"]) == ("standard", "luxury")
     assert std["total"][1] < lux["total"][1]
     assert any("VIN" in w for w in estimate_from_assessment(damages)["warnings"])
+
+
+# --- calibration guard ------------------------------------------------------------
+
+def test_price_table_stays_calibrated_to_published_ranges():
+    """Every benchmark job must overlap its published range with a midpoint within -25%/+33%."""
+    from src.costestimation.calibration import run
+    for r in run():
+        assert r["overlap"], r["name"]
+        assert 0.75 <= r["mid_ratio"] <= 1.33, (r["name"], round(r["mid_ratio"], 2))

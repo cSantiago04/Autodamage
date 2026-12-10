@@ -143,6 +143,7 @@ def price_line(cfg, action, severity, rate, parts_mult, labor_mult, tables):
     elif action == "flat_repair":
         flat = _scale(cfg["flat_repair_cost"][severity], labor_mult)
     elif action == "refinish_only":
+        hours = tables.get("refinish_prep_hours", zero)  # sanding / prep before paint
         refinish = cfg["refinish_hours"]
     elif action == "repair":
         hours = cfg["repair_hours"][severity]
