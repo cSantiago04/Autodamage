@@ -26,3 +26,13 @@ results/
 
 #Pytest
 .pytest_cache/
+
+#Secrets
+.env
+
+#Gradio
+.gradio/
+flagged/
+
+#Packaging
+*.egg-info/

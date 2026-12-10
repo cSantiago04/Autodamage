@@ -17,6 +17,8 @@ from src.damagedetection.train import build_model
 _model = None
 _category_names = None
 _device = None
+_thresholds = {}  # per-damage-type confidence cutoffs from <checkpoint>.thresholds.json
+_default_threshold = 0.5
 
 
 # Original CarDD checkpoint predates <checkpoint>.classes.json
@@ -30,11 +32,20 @@ def class_names_for(checkpoint_path):
 
 
 def load_model(checkpoint_path=DEFAULT_CHECKPOINT, nms_thresh=0.3):
-    global _model, _category_names, _device
+    """Also loads per-damage-type cutoffs from <checkpoint>.thresholds.json if present
+    (made by tune_thresholds.py)."""
+    global _model, _category_names, _device, _thresholds, _default_threshold
 
     _device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     classes = class_names_for(checkpoint_path)
     _category_names = {i + 1: n for i, n in enumerate(classes)}
+
+    thr_path = os.path.splitext(checkpoint_path)[0] + ".thresholds.json"
+    if os.path.exists(thr_path):
+        cfg = json.load(open(thr_path))
+        _thresholds, _default_threshold = cfg.get("per_class", {}), cfg.get("default", 0.5)
+    else:
+        _thresholds, _default_threshold = {}, 0.5
 
     _model = build_model(len(classes) + 1)
     _model.load_state_dict(torch.load(checkpoint_path, map_location=_device))
@@ -45,9 +56,19 @@ def load_model(checkpoint_path=DEFAULT_CHECKPOINT, nms_thresh=0.3):
     return _model
 
 
-def predict_damage(image: Image.Image, confidence_threshold=0.5, return_masks=False):
+def cutoff_for(damage_type, confidence_threshold=None):
+    """The confidence a detection of this type needs: one number if given, else the tuned
+    per-type cutoff (falling back to the default)."""
+    if confidence_threshold is not None:
+        return confidence_threshold
+    return _thresholds.get(damage_type, _default_threshold)
+
+
+def predict_damage(image: Image.Image, confidence_threshold=None, return_masks=False):
     """
-    Given a PIL Image, returns detected damage instances above the confidence threshold.
+    Given a PIL Image, returns detected damage instances above the confidence cutoff.
+    confidence_threshold=None uses the tuned per-damage-type cutoffs (if the checkpoint has
+    them, else 0.5); a number applies that one cutoff to every type.
     With return_masks=True each result also has "mask": a boolean numpy array (H, W),
     needed to work out which car part the damage is on.
     """
@@ -59,7 +80,16 @@ def predict_damage(image: Image.Image, confidence_threshold=0.5, return_masks=Fa
     with torch.no_grad():
         prediction = _model([img_tensor])[0]
 
-    keep = prediction['scores'] > confidence_threshold
+    scores = prediction['scores']
+    keep = torch.tensor([s.item() > cutoff_for(_category_names[l.item()], confidence_threshold)
+                         for s, l in zip(scores, prediction['labels'])],
+                        dtype=torch.bool, device=scores.device)
+    # With tuned (stricter) cutoffs, never return nothing when the model did see something
+    # above the default cutoff: keep the single most confident detection. On the test sets
+    # this keeps empty results on damaged-car photos at the old level while still cutting
+    # false alarms ~40-60%.
+    if confidence_threshold is None and not keep.any() and len(scores) and scores.max() > _default_threshold:
+        keep[int(scores.argmax())] = True
     masks = (prediction['masks'][keep][:, 0] > 0.5).cpu().numpy() if return_masks else None
 
     results = []

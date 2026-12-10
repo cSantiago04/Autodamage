@@ -19,6 +19,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from src import pipeline
+from src.gemma.report import write_report
+from src.shops.finder import find_shops, shops_markdown
 
 MAX_SIDE = 1600  # phone photos are ~4000 px; downscale for speed and GPU memory
 EXAMPLES_DIR = "data/Test Images"
@@ -92,11 +94,40 @@ def draw_damage(image, damage, masks):
     return out
 
 
-def analyze(image, vin, threshold):
+def analyze(image, vin, threshold, use_tuned=True):
+    """Damage image, parts image, damage rows, cost rows, notes markdown."""
+    return _run(image, vin, threshold, use_tuned)[:5]
+
+
+def write_report_ui(result):
+    if not result:
+        return "Analyze a photo first."
+    text, source = write_report(result)
+    tag = ("_Written by Gemma from the estimate above; every dollar amount was checked against it._"
+           if source == "gemma" else
+           "_Template report (Gemma unavailable, or its text didn't match the estimate)._")
+    return f"{text}\n\n{tag}"
+
+
+def find_shops_ui(location, radius_miles):
+    location = (location or "").strip()
+    if not location:
+        return "Enter a ZIP code or 'City, State'."
+    try:
+        return shops_markdown(find_shops(location, radius_miles=radius_miles), radius_miles)
+    except ValueError as e:
+        return str(e)
+    except Exception as e:  # network / service errors
+        return f"Couldn't reach OpenStreetMap right now ({type(e).__name__}). Try again in a minute."
+
+
+def _run(image, vin, threshold, use_tuned=True):
+    """analyze() outputs plus the raw pipeline result (kept for the report)."""
     if image is None:
-        return None, None, [], [], "Upload a photo first."
+        return None, None, [], [], "Upload a photo first.", None
     image = image.convert("RGB")
     image.thumbnail((MAX_SIDE, MAX_SIDE))
+    threshold = None if use_tuned else threshold  # None = tuned per-damage-type cutoffs
 
     notes = []
     vin = (vin or "").strip()
@@ -143,7 +174,7 @@ def analyze(image, vin, threshold):
         notes.append(f"_Estimate note: {w}_")
 
     return (draw_damage(image, r["damage"], r["damage_masks"]), draw_parts(image, r["parts"]),
-            rows, cost_rows, "\n\n".join(notes))
+            rows, cost_rows, "\n\n".join(notes), r)
 
 
 def build_ui():
@@ -153,7 +184,9 @@ def build_ui():
             with gr.Column(scale=1):
                 img = gr.Image(type="pil", label="Photo")
                 vin = gr.Textbox(label="VIN (optional)", placeholder="17 characters, e.g. 1HGCM82633A004352")
-                thr = gr.Slider(0.3, 0.95, value=0.5, step=0.05, label="Damage confidence threshold",
+                tuned = gr.Checkbox(value=True, label="Use tuned confidence cutoffs per damage type",
+                                    info="Tuned on validation data to favor fewer false alarms")
+                thr = gr.Slider(0.3, 0.95, value=0.5, step=0.05, label="Single confidence cutoff (when unchecked)",
                                 info="Higher = fewer false alarms, more missed damage")
                 btn = gr.Button("Analyze", variant="primary")
                 if os.path.isdir(EXAMPLES_DIR):
@@ -170,9 +203,24 @@ def build_ui():
                 notes = gr.Markdown()
                 cost_table = gr.Dataframe(headers=["damage", "part", "repair", "estimate"],
                                           label="Cost estimate (one line per repaired part)", wrap=True)
+                with gr.Accordion("Plain-English report", open=True):
+                    report_btn = gr.Button("Write report (Gemma, ~5-60 s)")
+                    report_md = gr.Markdown()
+                with gr.Accordion("Find a body shop nearby", open=False):
+                    with gr.Row():
+                        shop_loc = gr.Textbox(label="ZIP code or City, State", placeholder="e.g. 80202 or Denver, CO",
+                                              scale=3)
+                        shop_radius = gr.Slider(2, 25, value=10, step=1, label="Radius (miles)", scale=2)
+                    shop_btn = gr.Button("Find shops (OpenStreetMap, ~10-30 s)")
+                    shop_md = gr.Markdown()
                 table = gr.Dataframe(headers=["#", "damage", "conf", "part", "extent", "repair", "why"],
                                      label="Damage list", wrap=True)
-        btn.click(analyze, inputs=[img, vin, thr], outputs=[out_dmg, out_parts, table, cost_table, notes])
+        last_result = gr.State(None)
+        btn.click(_run, inputs=[img, vin, thr, tuned],
+                  outputs=[out_dmg, out_parts, table, cost_table, notes, last_result]).then(
+            lambda: "", outputs=report_md)
+        report_btn.click(write_report_ui, inputs=last_result, outputs=report_md)
+        shop_btn.click(find_shops_ui, inputs=[shop_loc, shop_radius], outputs=shop_md)
     return demo
 
 

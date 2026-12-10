@@ -68,11 +68,12 @@ def suggest_vehicle(crop: Image.Image):
     return {"source": _car_identifier, **identify_car(crop, model=_car_identifier)}
 
 
-def analyze_image(image: Image.Image, vin=None, damage_threshold=0.5, include_masks=False):
+def analyze_image(image: Image.Image, vin=None, damage_threshold=None, include_masks=False):
     """
     Full pipeline. Returns the vehicle (from the VIN and/or a photo-based suggestion),
     the target vehicle box, each damage with its part, extent, and repair action, and a
     cost estimate.
+    damage_threshold=None uses the tuned per-damage-type cutoffs; a number applies one cutoff.
     include_masks=True also returns "damage_masks" (aligned with "damage") and "parts"
     (with masks), for drawing; these aren't JSON-serializable.
     """

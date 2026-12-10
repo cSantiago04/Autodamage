@@ -2,43 +2,42 @@
 ### Classification of cars and car damage to estimate costs of repairs
 ### By Christian Meraz-Santiago
 ###### Note: I do not include the data folder in the repo, all data links are provided and can be downloaded from the original source.
-###### Model checkpoints are not included as they are reproducible.
+###### Model checkpoints (~176 MB each) are not included in the repo; the training commands are below.
 The end goal of this project is to have a deployable where a user can provide an image of a damage on a vehicle and get a prediction of the cost of repairs and be provided with general information about what is damaged, information about the particular vehicle, and locations to get it fixed nearby. Many mechanics/body-shops are infamously known to upcharge unknowing customers, so being able to easily get an estimate of what the repairs should cost along with helpful information should give the user a good idea of what they are in for.
 
-## Planned Pipeline
+## How it works
+Photo of the damage (+ optional VIN) -> what's damaged -> which part -> what repair -> what it should cost -> a plain-English report and nearby body shops.
 
-#### 1. Car Classification
-Identify make/model/year. Baseline: fine-tuned ResNet-50 on Stanford Cars (done). Next: compare against Gemma 4 zero-shot, since Stanford Cars only covers 196 models up to 2012.
-
-#### 2. Damage detection/severity
-Mask R-CNN localizes damage and classifies its type (done). Next: use Gemma 4 (zero-shot first, LoRA fine-tune if needed) to label which part is damaged and how severe - bumper dented vs. crumpled, scratched vs. torn, etc.
-Be able to output label as (part + severity).
-
-#### 3. Cost Prediction
-Feed outputs from steps 1 and 2 plus any additional features (such as labor rates, parts cost data) into a model (Maybe XGBoost/LightGBM) or just a regression network. A rules-based estimate (labor hours x regional rate + part price range) is the likely first version until real repair-cost data is found.
-
-#### 4. Text Report Generation
-Once I have structured data (Car ID + damage list + cost estimate), use an LLM to turn that data into a natural-language report.
-
-#### 5. Repair Shop Recommendation
-Use an API such as Google Places or Yelp filtered by location to find nearby body-shops/mechanics for actual repairs.
+1. **Vehicle:** decoded from the VIN with NHTSA's free vPIC API (identifying the exact car from a photo wasn't reliable enough; see Stage 1 and the car identification experiments). A COCO-pretrained Faster R-CNN finds the car in the photo.
+2. **Damage:** Mask R-CNN segments the damage and its type (scratch, paint damage, dent, crack, broken, missing part, flat tire), with a tuned confidence cutoff per type.
+3. **Parts:** a second Mask R-CNN segments the car's parts; each damage is matched to the part it overlaps most.
+4. **Repair action:** rules turn damage type + how much of the part is damaged into refinish only / paintless dent repair / repair and refinish / replace.
+5. **Cost:** a rules-based estimator (labor hours x rate + parts + paint materials), calibrated against published US cost ranges, gives a low/high range per part and in total.
+6. **Report:** Gemma 4 (local, via Ollama) rewrites the estimate in plain English; every dollar amount is checked against the estimate.
+7. **Shops:** nearby body / collision shops from OpenStreetMap.
 
 ## Demo
-A local web page for trying the pipeline on any photo: damage and parts drawn on the image, plus a table of damage -> part -> repair action (and the decoded vehicle if a VIN is entered).
+A local web page for trying the pipeline on any photo: damage and parts drawn on the image, a table of damage -> part -> repair action, the cost estimate, the decoded vehicle if a VIN is entered, a plain-English report (Gemma via Ollama), and nearby body shops (OpenStreetMap).
 ```
+pip install -r requirements.txt
 python -m src.app            # then open http://127.0.0.1:7860
 ```
+Needs these checkpoints in `models/`: `damage_detector/maskrcnn_unified_v3_best.pth` (+ its `.classes.json` and `.thresholds.json`) and `part_detector/maskrcnn_hitl_finetuned_best.pth` (+ `.classes.json`). The report needs Ollama with `gemma4:e4b` (`ollama pull gemma4:e4b`); without it the app uses a template report.
 
-## Current Repository Structure
+## Repository Structure
 ```
 Autodamage/
-├── data/                                  # Raw datasets (gitignored, not tracked)
+├── data/                                  # Datasets (gitignored, not tracked)
 │   ├── carclassificationdataset1/         # Stanford Cars
-│   ├── damagedetectiondataset1/           # COCO Car Damage Detection (Scrapped)
-|   └── CarDD_release                      # Huge dataset for damage detection
+│   ├── CarDD_release/                     # CarDD damage dataset
+│   ├── Car parts and car damages dataset/ # Humans in the Loop parts + damage (everyday photos)
+│   ├── carpartsseg/                       # Ultralytics Carparts-seg
+│   ├── damage_unified/                    # Merged damage dataset (built by build_damage_dataset.py)
+│   └── Test Images/                       # A few real damaged-car photos for the demo
 ├── models/                                # Trained checkpoints (gitignored, not tracked)
-│   ├── classifier/
-│   └── damage_detector/
+│   ├── classifier/                        # ResNet-50 Stanford Cars baseline
+│   ├── damage_detector/                   # CarDD-only and unified damage models
+│   └── part_detector/                     # Carparts-seg and HITL fine-tuned part models
 ├── notebooks/                             # Exploration and prototyping
 │   ├── carclassification.ipynb
 │   └── damagedetection.ipynb
@@ -51,30 +50,38 @@ Autodamage/
 │   │   ├── vin_decoder.py                 # VIN -> year/make/model/trim via NHTSA vPIC
 │   │   └── vehicle_detector.py            # COCO-pretrained Faster R-CNN: find + crop the damaged vehicle
 │   ├── damagedetection/
-│   │   ├── data_loader.py                 # Parses CarDD COCO annotations, builds DataLoaders
+│   │   ├── data_loader.py                 # Parses COCO annotations (incl. empty images, oversampling), builds DataLoaders
 │   │   ├── train.py                       # Model definition + training loop, saves best checkpoint
-│   │   ├── evaluate.py                    # Test set evaluation
+│   │   ├── build_damage_dataset.py        # Merges CarDD + HITL damage + negatives into the unified dataset
+│   │   ├── convert_hitl.py                # Humans in the Loop (Supervisely) -> COCO
 │   │   ├── evaluate_map.py                # COCO mAP (box + mask), per class, precision/recall at a cutoff
 │   │   ├── prediction.py                  # Single-image damage prediction (boxes, optional masks)
 │   │   ├── convert_carparts.py            # Carparts-seg YOLO polygons -> COCO, 12 merged part classes
 │   │   ├── part_prediction.py             # Single-image car-part segmentation
 │   │   ├── repair_action.py               # Damage -> part matching (mask overlap) + repair-action rules
-│   │   ├── label_severity.py              # Labeling tool: hand-label CarDD damage severity
-│   │   └── evaluate_repair_action.py      # Rules vs. hand severity labels (+ cutoff grid search)
+│   │   ├── evaluate_part_matching.py      # Is each damage matched to the right part?
+│   │   ├── evaluate_repair_action.py      # Rules vs. hand severity labels (+ cutoff grid search)
+│   │   └── tune_thresholds.py             # Per-damage-type confidence cutoffs, tuned on validation
 │   ├── gemma/
-│   │   ├── client.py                      # Ollama client for Gemma 4 (image + JSON-schema output)
+│   │   ├── client.py                      # Ollama client for Gemma 4 (image + JSON-schema output, text)
+│   │   ├── report.py                      # Stage 4: plain-English report from the estimate (amounts checked)
 │   │   ├── eval_car_classification.py     # Zero-shot Gemma vs. ResNet on the Stanford Cars test split
-│   │   ├── identify_car.py                # Open-set make/model/trim/year from a vehicle crop
-│   │   └── describe_damage.py             # Mask R-CNN + Gemma: vehicle, damaged part, severity (+ --estimate)
+│   │   └── identify_car.py                # Optional make/model guess from the photo (user confirms)
 │   ├── costestimation/
 │   │   ├── cost_tables.json               # Editable labor hours, rates, part prices (rough assumptions)
-│   │   └── estimator.py                   # Rules-based damage list -> repair cost range
-│   ├── app.py                             # Gradio demo page (local)
-│   └── pipeline.py                        # VIN + damage -> vehicle -> parts -> repair action
+│   │   ├── estimator.py                   # Rules-based damage list -> repair cost range
+│   │   └── calibration.py                 # Price table vs. published cost ranges for 17 common jobs
+│   ├── shops/
+│   │   └── finder.py                      # Stage 5: nearby body shops via OpenStreetMap (no API key)
+│   ├── app.py                             # Gradio demo page
+│   └── pipeline.py                        # Photo + VIN -> vehicle, damage, parts, repair actions, estimate
 ├── tests/
 │   ├── test_estimator.py                  # pytest tests for the cost estimator
 │   ├── test_vin_decoder.py                # pytest tests for VIN validation/decoding
-│   └── test_repair_action.py              # pytest tests for part matching + repair-action rules
+│   ├── test_repair_action.py              # pytest tests for part matching + repair-action rules
+│   ├── test_part_prediction.py            # pytest tests for duplicate-part suppression
+│   ├── test_report.py                     # pytest tests for the report + dollar-amount check
+│   └── test_shops.py                      # pytest tests for the shop finder (network mocked)
 ├── labels/
 │   └── severity_labels.csv                # Hand severity labels for CarDD test damages
 ├── .gitignore
@@ -172,7 +179,7 @@ python -m src.damagedetection.evaluate_map --data-root data/damage_unified --img
 -Everyday-photo accuracy is up ~9x but still low (scratch recall 7%, paint damage 1%); "missing part" is the best HITL class (mask AP 0.19). HITL is only 624 of the 3,840 training images and its annotation style differs from CarDD (many small, loosely drawn scratches), so it's underweighted  
 -On damaged-car photos it still adds some false positives (e.g. a "dent" on an intact rear quarter panel) and can draw one oversized dent mask over a whole crumpled area  
 
-**Tried: oversampling the everyday (HITL) photos 3x** (`--oversample "hitl=3"`, HITL = 37% of each epoch instead of 16%; `maskrcnn_unified_os3b_best.pth`). Not adopted:
+**Tried: oversampling the everyday (HITL) photos 3x** (`--oversample "hitl=3"`, HITL = 37% of each epoch instead of 16%). Not adopted:
 
 | | Unified (current) | HITL oversampled 3x |
 |---|---|---|
@@ -182,6 +189,20 @@ python -m src.damagedetection.evaluate_map --data-root data/damage_unified --img
 | Detections per HITL photo | 5.2 | 7.2 |
 
 It finds somewhat more everyday damage (scratch recall 7% -> 9%, paint damage 1% -> 4%, missing part AP 0.19 -> 0.25) but adds false positives everywhere, and false positives turn directly into wrong dollars in the estimate. The everyday-photo gap looks like a labeling-style mismatch (HITL draws many small, loose scratch polygons) more than a data-volume problem.
+
+### Per-damage-type confidence cutoffs
+One 0.5 cutoff for every damage type let many false alarms through, and each one becomes a wrong line in the estimate. `tune_thresholds.py` picks a cutoff per type on the **validation** set (F1; cutoffs only move up from 0.5), saved as `<checkpoint>.thresholds.json` and used by default (`predict_damage(confidence_threshold=None)`). If nothing passes the stricter cutoffs but the model saw something above 0.5, the single most confident detection is kept, so a damaged car never gets an empty estimate. Tuned cutoffs: scratch 0.75, dent 0.60, crack 0.60, broken 0.85, tire flat 0.95 (paint damage, missing part stay at 0.5).
+
+Held-out test sets (detections matched at IoU 0.5):
+
+| | 0.5 for all | Tuned + fallback |
+|---|---|---|
+| CarDD: false alarms / recall | 509 / 0.73 | **301** / 0.66 |
+| Everyday (HITL): false alarms / recall | 422 / 0.14 | **162** / 0.08 |
+| Everyday damaged photos with nothing found | 2 / 120 | 2 / 120 |
+| Undamaged cars flagged | 2 / 60 | 2 / 60 |
+
+A precision-weighted objective (F0.5) was tried first: ~85% fewer false alarms, but 50 of 120 everyday damaged-car photos came back with no damage at all, so the balanced version is used. Trade-off seen on one test photo: the tuned cutoffs drop a false "scratch" but also a real broken headlight (confidence 0.79 < 0.85); the demo has a checkbox to switch back to a single cutoff.
 
 ## Stage 2b: Part Detection + Repair Action
 CarDD labels damage type but not *which part* is damaged, and the cost stage needs the part and the likely repair.
@@ -223,18 +244,17 @@ Per part (fine-tuned): front bumper 94%, front door 92%, back bumper 92%, hood 9
 
 **Repair actions vs. 100 hand labels:** 56% with extent rules alone -> 69% with collision context -> **71%** with the fine-tuned part model (crack 80%, dent 60%, scratch 60%, lamp / glass 100%, tire 80%).
 
-**Remaining weak spot: the damage detector** on everyday photos (see "Unified damage detector" above). The retrained model removed false damage on undamaged cars (45/60 -> 2/60 photos) and the false "dent" on an intact windshield, but recall on everyday scratches and paint damage is still low. Next: oversample the HITL photos during training, and/or train longer on them.
+**Remaining weak spot: the damage detector** on everyday photos (see "Unified damage detector" above). The retrained model removed false damage on undamaged cars (45/60 -> 2/60 photos) and the false "dent" on an intact windshield, but recall on everyday scratches and paint damage is still low. Oversampling the everyday photos found a bit more damage but added false positives (see above); per-type cutoffs then cut false alarms further.
 
-## Gemma 4 Evaluation (in progress)
-Testing whether a general vision-language model (Gemma 4, run locally via Ollama) can replace or complement the custom models, especially for part + severity labels that CarDD doesn't provide.
+## Car Identification Experiments (Gemma 4 vs. ResNet)
+Tested whether a general vision-language model (Gemma 4, run locally via Ollama) could identify the car better than the ResNet, which only knows 196 models up to 2012.
 ### Setup
 1. Install Ollama: https://ollama.com/download
-2. `ollama pull gemma4:e4b` (fits a 12GB GPU; try `gemma4:12b` for comparison)
+2. `ollama pull gemma4:e4b` (fits a 12GB GPU)
 ### Run (from repo root)
 ```
 python -m src.gemma.eval_car_classification --mode closed --limit 200
 python -m src.gemma.eval_car_classification --mode open --limit 200
-python -m src.gemma.describe_damage "data/Test Images"
 ```
 ### Results
 Zero-shot gemma4:e4b on 200 images of the same Stanford Cars test split:
@@ -258,7 +278,7 @@ Turns the detected damage (part + repair action + extent) into a low/high repair
 -The VIN's make sets the vehicle class (luxury / exotic makes scale part and labor costs); without a VIN the car is priced as standard, with a note  
 -Damage that couldn't be matched to a part is listed but not priced  
 -Every number is a [low, high] range, so the output is always a range  
--The older `estimate_repair` (free-text part names, e.g. from Gemma's `describe_damage --estimate`) still works  
+-`estimate_repair` also accepts free-text part names ("driver front door"), used by the standalone demo below  
 ### Calibration
 The numbers in `src/costestimation/cost_tables.json` were first rough guesses; they're now calibrated against published US cost ranges for 17 common jobs (`python -m src.costestimation.calibration`, sources cited per job):
 -Labor $60-105/hr (posted national average ~$75-86/hr, ~$54-105 across states) and paint materials $28-45 per refinish hour  
@@ -280,3 +300,14 @@ python -m src.app                                                   # demo page 
 python -m src.costestimation.estimator                              # standalone demo estimate
 python -m pytest tests/
 ```
+
+## Stage 4: Plain-English Report
+`src/gemma/report.py` turns the structured result (vehicle, each repaired part with its repair and cost, total) into a short report for the car owner: a summary, one bullet per repair in everyday words, questions to ask a body shop, and a reminder to get two or three quotes.
+-Gemma 4 (e4b, local via Ollama, free) **only writes**: it never sees the photo or decides anything, so it can't invent damage  
+-**Safety check:** every dollar amount in Gemma's text must be one of the amounts in the estimate; otherwise, or if Ollama isn't running, a plain template report is used  
+-~6 s per report once the model is loaded (first call ~1-2 min while it loads)  
+
+## Stage 5: Nearby Repair Shops
+`src/shops/finder.py` lists body / collision shops near a ZIP code or city using **OpenStreetMap** (Nominatim to geocode, Overpass to search; free, no API key). Body / collision shops are listed first, then other repair shops, by distance, with address, phone and website when mapped.
+-Coverage is volunteer-mapped: decent in cities, less complete than Google Places, and some entries lack addresses or phones  
+-A search takes ~10-30 s (Overpass is a free community server)  

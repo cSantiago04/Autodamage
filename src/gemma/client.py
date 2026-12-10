@@ -55,3 +55,16 @@ def ask_json(prompt: str, image: Image.Image, schema: dict, model=DEFAULT_MODEL,
     resp = requests.post(f"{OLLAMA_URL}/api/chat", json=payload, timeout=timeout)
     resp.raise_for_status()
     return json.loads(resp.json()["message"]["content"])
+
+
+def ask_text(prompt: str, model=DEFAULT_MODEL, timeout=300, temperature=0.2) -> str:
+    """Text-only request (no image, no JSON schema); returns the model's reply."""
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": False,
+        "options": {"temperature": temperature},
+    }
+    resp = requests.post(f"{OLLAMA_URL}/api/chat", json=payload, timeout=timeout)
+    resp.raise_for_status()
+    return resp.json()["message"]["content"].strip()

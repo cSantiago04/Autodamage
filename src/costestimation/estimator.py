@@ -2,10 +2,12 @@
 estimator.py
 Rules-based repair cost estimate (Stage 3, v1).
 
-Takes the damage list produced by src/gemma/describe_damage.py:
+Takes a list of damages with free-text part names:
     [{"part": "driver front door", "damage_type": "dent", "severity": "moderate",
       "likely_repair": "repair and refinish"}, ...]
 and returns a low/high cost range per damaged panel plus a total.
+The app uses estimate_from_assessment(), which converts the detector's output
+(src/damagedetection/repair_action.assess) into this format.
 
 Structure mirrors a real body-shop estimate:
     labor hours x labor rate  +  parts  +  paint materials (per refinish hour)
@@ -31,7 +33,7 @@ ACTION_LABELS = {
     "repair": "repair and refinish",
     "replace": "replace",
 }
-# Gemma's likely_repair values (see describe_damage.REPAIR_ACTIONS) -> internal action
+# likely_repair values (the repair action names shown to the user) -> internal action
 LIKELY_REPAIR_MAP = {
     "paintless dent repair": "pdr",
     "repair and refinish": "repair",
