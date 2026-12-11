@@ -1,41 +1,101 @@
 """
 app.py
-Local demo page for the Autodamage pipeline: upload a photo of a damaged car
-(optionally a VIN) and see the detected damage, the parts it's on, and the likely
-repair for each, drawn on the photo.
+Local demo page for the Autodamage pipeline: upload a photo of a damaged car (optionally
+add the VIN) and get the damage outlined on the photo, the repair cost estimate, and a
+plain-English report, plus nearby body shops.
 
 Run (from repo root):
     python -m src.app
-    python -m src.app --part-checkpoint models/part_detector/maskrcnn_hitl_finetuned_best.pth
-Then open the printed local URL (http://127.0.0.1:7860). It only runs on this machine.
+Then open http://127.0.0.1:7860. It only runs on this machine.
 """
 
 import argparse
-import colorsys
 import os
 
 import gradio as gr
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+from pillow_heif import register_heif_opener
+
+register_heif_opener()  # lets PIL open iPhone HEIC/HEIF photos
 
 from src import pipeline
 from src.gemma.report import write_report
 from src.shops.finder import find_shops, shops_markdown
 
-MAX_SIDE = 1600  # phone photos are ~4000 px; downscale for speed and GPU memory
-EXAMPLES_DIR = "data/Test Images"
+MAX_SIDE = 1600        # phone photos are ~4000 px; downscale for speed and memory
+DAMAGE_CUTOFF = 0.80   # one confidence cutoff for every damage type
+DAMAGE_COLOR = (255, 77, 61)
+PHOTO_TYPES = ["image", ".heic", ".heif"]  # browsers often don't label HEIC as an image type
 
-ACTION_COLORS = {  # damage outline color by repair action
-    "refinish only": (46, 204, 113), "paintless dent repair": (46, 204, 113),
-    "repair": (241, 196, 15), "repair and refinish": (243, 156, 18), "replace": (231, 76, 60),
+# Light: white / gray / light blue. Dark: black / dark gray / dark blue.
+THEME = gr.themes.Base(
+    primary_hue=gr.themes.colors.sky,
+    neutral_hue=gr.themes.colors.gray,
+    font=[gr.themes.GoogleFont("Inter"), "Segoe UI", "Arial", "sans-serif"],
+).set(
+    body_background_fill="#ffffff",
+    body_background_fill_dark="#08090b",
+    background_fill_primary="#ffffff",
+    background_fill_primary_dark="#111318",
+    background_fill_secondary="#f2f4f7",
+    background_fill_secondary_dark="#1b1e24",
+    block_background_fill="#f2f4f7",
+    block_background_fill_dark="#1b1e24",
+    block_border_color="#dde3ea",
+    block_border_color_dark="#2a2e36",
+    border_color_primary="#dde3ea",
+    border_color_primary_dark="#2a2e36",
+    input_background_fill="#ffffff",
+    input_background_fill_dark="#111318",
+    button_primary_background_fill="#8cc8f2",
+    button_primary_background_fill_dark="#1e3a8a",
+    button_primary_background_fill_hover="#6fb6ea",
+    button_primary_background_fill_hover_dark="#2547a3",
+    button_primary_text_color="#0b2540",
+    button_primary_text_color_dark="#e6edff",
+)
+
+CSS = """
+#title { text-align: center; margin: 8px 0 4px; }
+#title h1 { font-size: 2.6rem; font-weight: 800; letter-spacing: 0.5px; margin: 0; }
+#theme-toggle { position: fixed; top: 14px; right: 22px; z-index: 1000; width: auto !important;
+                background: transparent !important; border: none !important; }
+#theme-toggle label { gap: 8px; }
+#theme-toggle input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; width: 42px; height: 22px; border-radius: 11px;
+  background: #cfd6df !important; background-image: none !important; border: none;
+  position: relative; cursor: pointer; transition: background 0.2s;
 }
+#theme-toggle input[type="checkbox"]::before {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+  border-radius: 50%; background: #ffffff; transition: transform 0.2s;
+}
+#theme-toggle input[type="checkbox"]:checked { background: #3b63c4 !important; }
+#theme-toggle input[type="checkbox"]:checked::before { transform: translateX(20px); }
+#filename { opacity: 0.75; font-size: 0.9rem; min-height: 1.4em; }
+#cost-card { padding: 18px 20px; border-radius: 12px; background: var(--block-background-fill);
+             border: 1px solid var(--block-border-color); }
+#cost-card .amount { font-size: 2.2rem; font-weight: 800; color: #2b7bc4; }
+.dark #cost-card .amount { color: #7aa2ff; }
+#cost-card .label { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 1px; opacity: 0.7; }
+#cost-card .vehicle { font-size: 1.1rem; font-weight: 600; margin-top: 6px; }
+#cost-card .fine { font-size: 0.8rem; opacity: 0.65; margin-top: 8px; }
+"""
 
+# Applies the saved theme on page load and reports it to the switch
+LOAD_THEME_JS = """() => {
+  const saved = localStorage.getItem('autodamage-theme');
+  if (saved) document.body.classList.toggle('dark', saved === 'dark');
+  return document.body.classList.contains('dark');
+}"""
+TOGGLE_THEME_JS = """(dark) => {
+  document.body.classList.toggle('dark', dark);
+  localStorage.setItem('autodamage-theme', dark ? 'dark' : 'light');
+}"""
 
-def _part_color(name):
-    """Stable, distinct-ish color per part name."""
-    h = (sum(ord(c) * (i + 1) for i, c in enumerate(name)) % 360) / 360
-    r, g, b = colorsys.hsv_to_rgb(h, 0.65, 0.95)
-    return int(r * 255), int(g * 255), int(b * 255)
+EMPTY_CARD = ('<div id="cost-card"><div class="label">Estimated repair cost</div>'
+              '<div class="amount">&mdash;</div><div class="fine">Upload a photo to get an estimate.</div></div>')
 
 
 def _font(size):
@@ -46,66 +106,116 @@ def _font(size):
 
 
 def _outline(mask):
-    """Boolean edge pixels of a mask."""
+    """Boolean edge pixels of a mask, thickened for visibility."""
     m = mask.astype(bool)
     inner = m.copy()
     inner[1:-1, 1:-1] = m[1:-1, 1:-1] & m[:-2, 1:-1] & m[2:, 1:-1] & m[1:-1, :-2] & m[1:-1, 2:]
     edge = m & ~inner
-    # thicken for visibility
     thick = edge.copy()
     for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1)):
         thick |= np.roll(np.roll(edge, dy, 0), dx, 1)
     return thick
 
 
-def draw_parts(image, parts):
+def draw_damage(image, damage, masks):
+    """Shades and outlines each damage and labels it '#n type'."""
     arr = np.asarray(image.convert("RGB")).astype(np.float32)
-    labels = []
-    for p in parts:
-        c = np.array(_part_color(p["part"]), dtype=np.float32)
-        m = p["mask"]
+    c = np.array(DAMAGE_COLOR, dtype=np.float32)
+    for m in masks:
         arr[m] = 0.6 * arr[m] + 0.4 * c
         arr[_outline(m)] = c
-        ys, xs = np.nonzero(m)
-        if len(xs):
-            labels.append((int(xs.mean()), int(ys.mean()), p["part"].replace("_", " "), tuple(int(v) for v in c)))
     out = Image.fromarray(arr.clip(0, 255).astype(np.uint8))
-    d = ImageDraw.Draw(out)
-    font = _font(max(14, out.width // 60))
-    for x, y, text, c in labels:
-        d.text((x, y), text, fill=(255, 255, 255), font=font, anchor="mm", stroke_width=3, stroke_fill=(0, 0, 0))
-    return out
-
-
-def draw_damage(image, damage, masks):
-    arr = np.asarray(image.convert("RGB")).astype(np.float32)
-    tags = []
-    for i, (d, m) in enumerate(zip(damage, masks), start=1):
-        c = np.array(ACTION_COLORS.get(d["repair_action"], (255, 255, 255)), dtype=np.float32)
-        arr[m] = 0.55 * arr[m] + 0.45 * c
-        arr[_outline(m)] = c
-        b = d["bbox"]
-        tags.append((b["x1"], b["y1"], f"#{i} {d['damage_type']}", tuple(int(v) for v in c)))
-    out = Image.fromarray(arr.clip(0, 255).astype(np.uint8))
-    dr = ImageDraw.Draw(out)
+    draw = ImageDraw.Draw(out)
     font = _font(max(14, out.width // 55))
-    for x, y, text, c in tags:
-        dr.text((x + 4, max(0, y - 4)), text, fill=c, font=font, anchor="lb", stroke_width=3, stroke_fill=(0, 0, 0))
+    for i, d in enumerate(damage, start=1):
+        b = d["bbox"]
+        draw.text((b["x1"] + 4, max(0, b["y1"] - 4)), f"#{i} {d['damage_type']}", fill=(255, 255, 255),
+                  font=font, anchor="lb", stroke_width=3, stroke_fill=(0, 0, 0))
     return out
 
 
-def analyze(image, vin, threshold, use_tuned=True):
-    """Damage image, parts image, damage rows, cost rows, notes markdown."""
-    return _run(image, vin, threshold, use_tuned)[:5]
+def _vehicle_name(v):
+    if not v:
+        return None
+    name = " ".join(str(x) for x in (v.get("year"), v.get("make"), v.get("model"), v.get("trim")) if x)
+    return name or None
 
 
-def write_report_ui(result):
-    if not result:
-        return "Analyze a photo first."
+def cost_card(result, vehicle_note=None):
+    est = result["estimate"]
+    vehicle = _vehicle_name(result["vehicle"]) or vehicle_note or "Vehicle: add the VIN for exact pricing"
+    if est["line_items"]:
+        lo, hi = est["total"]
+        amount = f"${lo:,} &ndash; ${hi:,}"
+        rate = est["assumptions"]["labor_rate_per_hour"]
+        fine = (f"{est['vehicle_class'].capitalize()} vehicle, labor ${rate[0]}-${rate[1]}/hr. "
+                f"{est['disclaimer']}")
+    else:
+        amount = "$0"
+        fine = "No priced damage found in this photo."
+    return (f'<div id="cost-card"><div class="label">Estimated repair cost</div>'
+            f'<div class="amount">{amount}</div><div class="vehicle">{vehicle}</div>'
+            f'<div class="fine">{fine}</div></div>')
+
+
+def damage_rows(result):
+    """One row per repaired part (what gets priced), plus damage that couldn't be priced."""
+    dmg = result["damage"]
+    rows = []
+    for li in result["estimate"]["line_items"]:
+        found = ", ".join(f"#{i} {dmg[i - 1]['damage_type']}" for i in li["damage_ids"])
+        part = " ".join(li["location"] + [li["part"].replace("_", " ")])
+        rows.append([found, part, li["action"], f"${li['total'][0]:,} - ${li['total'][1]:,}"])
+    for i in result["estimate"].get("unpriced", []):
+        rows.append([f"#{i} {dmg[i - 1]['damage_type']}", "not matched to a part", dmg[i - 1]["repair_action"], "-"])
+    return rows
+
+
+def analyze(path, vin):
+    """Returns (filename, damage image, cost card, rows, notes, result, report placeholder)."""
+    if not path:
+        return "", None, EMPTY_CARD, [], "", None, ""
+    try:
+        image = Image.open(path)
+        image = ImageOps.exif_transpose(image).convert("RGB")  # phone photos store rotation in EXIF
+    except Exception:
+        return (f"**{os.path.basename(path)}**", None, EMPTY_CARD, [],
+                "_Couldn't read that file as a photo. Try a JPG, PNG or HEIC image._", None, "")
+    image.thumbnail((MAX_SIDE, MAX_SIDE))
+
+    notes, vehicle_note = [], None
+    vin = (vin or "").strip()
+    try:
+        r = pipeline.analyze_image(image, vin=vin or None, damage_threshold=DAMAGE_CUTOFF, include_masks=True)
+    except ValueError as e:  # invalid VIN (fails before the models run): analyze the photo without it
+        vehicle_note = f"VIN problem: {e}"
+        r = pipeline.analyze_image(image, vin=None, damage_threshold=DAMAGE_CUTOFF, include_masks=True)
+    except Exception as e:  # NHTSA unreachable
+        vehicle_note = f"Couldn't decode the VIN ({type(e).__name__})"
+        r = pipeline.analyze_image(image, vin=None, damage_threshold=DAMAGE_CUTOFF, include_masks=True)
+
+    if not r["vehicle_found"]:
+        notes.append("No vehicle detected in the photo.")
+    if not r["damage"]:
+        notes.append("No damage detected. Try a closer, well-lit photo of the damaged area.")
+    if any("collision" in d["action_basis"] for d in r["damage"]):
+        notes.append("Repairs were escalated one level: the photo shows signs of a collision "
+                     "(broken lamp / shattered glass, or 4+ separate damages).")
+    # unpriced damage is in the table and the missing-VIN hint is on the cost card
+    notes += [w for w in r["estimate"]["warnings"] if not w.startswith(("Not priced", "No vehicle make"))]
+
+    filename = f"**{os.path.basename(path)}**"
+    report_placeholder = "_Writing report..._" if r["damage"] else ""
+    return (filename, draw_damage(image, r["damage"], r["damage_masks"]), cost_card(r, vehicle_note),
+            damage_rows(r), "\n\n".join(f"_{n}_" for n in notes), r, report_placeholder)
+
+
+def report_ui(result):
+    if not result or not result["damage"]:
+        return ""
     text, source = write_report(result)
-    tag = ("_Written by Gemma from the estimate above; every dollar amount was checked against it._"
-           if source == "gemma" else
-           "_Template report (Gemma unavailable, or its text didn't match the estimate)._")
+    tag = ("_Written by Gemma from the estimate; every dollar amount was checked against it._"
+           if source == "gemma" else "_Template report (Gemma isn't running)._")
     return f"{text}\n\n{tag}"
 
 
@@ -121,118 +231,55 @@ def find_shops_ui(location, radius_miles):
         return f"Couldn't reach OpenStreetMap right now ({type(e).__name__}). Try again in a minute."
 
 
-def _run(image, vin, threshold, use_tuned=True):
-    """analyze() outputs plus the raw pipeline result (kept for the report)."""
-    if image is None:
-        return None, None, [], [], "Upload a photo first.", None
-    image = image.convert("RGB")
-    image.thumbnail((MAX_SIDE, MAX_SIDE))
-    threshold = None if use_tuned else threshold  # None = tuned per-damage-type cutoffs
-
-    notes = []
-    vin = (vin or "").strip()
-    try:
-        r = pipeline.analyze_image(image, vin=vin or None, damage_threshold=threshold, include_masks=True)
-    except ValueError as e:  # invalid VIN: still analyze the photo
-        notes.append(f"**VIN problem:** {e}")
-        r = pipeline.analyze_image(image, vin=None, damage_threshold=threshold, include_masks=True)
-    except Exception as e:  # e.g. NHTSA unreachable
-        notes.append(f"**Couldn't decode VIN:** {e}")
-        r = pipeline.analyze_image(image, vin=None, damage_threshold=threshold, include_masks=True)
-
-    rows = [[i, d["damage_type"], f"{d['confidence']:.2f}",
-             (d["part"] or "-").replace("_", " ") + (f" (+{', '.join(d['also_on'])})" if d["also_on"] else ""),
-             f"{d['extent']:.0%} of part" if d["extent"] is not None else f"{d['image_fraction']:.1%} of photo",
-             d["repair_action"], d["action_basis"]]
-            for i, d in enumerate(r["damage"], start=1)]
-
-    v = r["vehicle"]
-    if v:
-        notes.insert(0, f"**Vehicle (VIN):** {v['year']} {v['make']} {v['model']}"
-                        + (f" {v['trim']}" if v["trim"] else "") + (f" · {v['body_style']}" if v["body_style"] else "")
-                        + (f"  \n_NHTSA note: {v['warnings']}_" if v["warnings"] else ""))
-    if not r["vehicle_found"]:
-        notes.append("No vehicle detected in the photo.")
-    if not rows:
-        notes.append("No damage detected above the confidence threshold.")
-    if any("collision" in d["action_basis"] for d in r["damage"]):
-        notes.append("Repairs were escalated one level: the photo shows signs of a real collision "
-                     "(broken lamp / shattered glass, or 4+ separate damages).")
-    notes.append(f"**Parts detected:** {', '.join(p.replace('_', ' ') for p in r['parts_detected']) or 'none'}")
-
-    est = r["estimate"]
-    cost_rows = [[", ".join(f"#{i}" for i in li["damage_ids"]),
-                  " ".join(li["location"] + [li["part"].replace("_", " ")]),
-                  li["action"], f"${li['total'][0]:,} - ${li['total'][1]:,}"]
-                 for li in est["line_items"]]
-    if est["line_items"]:
-        lo, hi = est["total"]
-        rate = est["assumptions"]["labor_rate_per_hour"]
-        notes.insert(0, f"## Estimated repair cost: ${lo:,} - ${hi:,}\n"
-                        f"_{est['vehicle_class']} vehicle, labor ${rate[0]}-${rate[1]}/hr. {est['disclaimer']}_")
-    for w in est["warnings"]:
-        notes.append(f"_Estimate note: {w}_")
-
-    return (draw_damage(image, r["damage"], r["damage_masks"]), draw_parts(image, r["parts"]),
-            rows, cost_rows, "\n\n".join(notes), r)
-
-
 def build_ui():
-    with gr.Blocks(title="Autodamage") as demo:
-        gr.Markdown("# Autodamage\nUpload a photo of a damaged car. Optionally add the VIN to identify the exact vehicle.")
-        with gr.Row():
-            with gr.Column(scale=1):
-                img = gr.Image(type="pil", label="Photo")
-                vin = gr.Textbox(label="VIN (optional)", placeholder="17 characters, e.g. 1HGCM82633A004352")
-                tuned = gr.Checkbox(value=True, label="Use tuned confidence cutoffs per damage type",
-                                    info="Tuned on validation data to favor fewer false alarms")
-                thr = gr.Slider(0.3, 0.95, value=0.5, step=0.05, label="Single confidence cutoff (when unchecked)",
-                                info="Higher = fewer false alarms, more missed damage")
-                btn = gr.Button("Analyze", variant="primary")
-                if os.path.isdir(EXAMPLES_DIR):
-                    ex = [[os.path.join(EXAMPLES_DIR, f)] for f in sorted(os.listdir(EXAMPLES_DIR))
-                          if f.lower().endswith((".jpg", ".jpeg", ".png"))]
-                    if ex:
-                        gr.Examples(ex, inputs=[img], label="Test photos")
-            with gr.Column(scale=2):
-                with gr.Tabs():
-                    with gr.Tab("Damage + repair"):
-                        out_dmg = gr.Image(label="Green = cosmetic, orange = repair, red = replace")
-                    with gr.Tab("Parts"):
-                        out_parts = gr.Image(label="Detected parts")
+    with gr.Blocks(title="AutoDamage") as demo:
+        dark = gr.Checkbox(label="Dark mode", value=False, elem_id="theme-toggle", container=False)
+        gr.HTML('<div id="title"><h1>AutoDamage</h1></div>')
+
+        with gr.Row(equal_height=False):
+            with gr.Column(scale=5):
+                photo = gr.Image(label="Photo", interactive=False, height=520)
+                upload = gr.UploadButton("Upload photo", file_types=PHOTO_TYPES, type="filepath", variant="primary")
+                filename = gr.Markdown(elem_id="filename")
+                vin = gr.Textbox(label="VIN (optional)", placeholder="17 characters, e.g. 1HGCM82633A004352",
+                                 info="Press Enter to update the estimate with the exact vehicle")
+            with gr.Column(scale=4):
+                card = gr.HTML(EMPTY_CARD)
+                table = gr.Dataframe(headers=["Damage", "Part", "Repair", "Estimate"], label="Damages",
+                                     interactive=False, wrap=True)
                 notes = gr.Markdown()
-                cost_table = gr.Dataframe(headers=["damage", "part", "repair", "estimate"],
-                                          label="Cost estimate (one line per repaired part)", wrap=True)
-                with gr.Accordion("Plain-English report", open=True):
-                    report_btn = gr.Button("Write report (Gemma, ~5-60 s)")
-                    report_md = gr.Markdown()
+                gr.Markdown("### Report")
+                report = gr.Markdown()
                 with gr.Accordion("Find a body shop nearby", open=False):
                     with gr.Row():
                         shop_loc = gr.Textbox(label="ZIP code or City, State", placeholder="e.g. 80202 or Denver, CO",
                                               scale=3)
                         shop_radius = gr.Slider(2, 25, value=10, step=1, label="Radius (miles)", scale=2)
-                    shop_btn = gr.Button("Find shops (OpenStreetMap, ~10-30 s)")
-                    shop_md = gr.Markdown()
-                table = gr.Dataframe(headers=["#", "damage", "conf", "part", "extent", "repair", "why"],
-                                     label="Damage list", wrap=True)
-        last_result = gr.State(None)
-        btn.click(_run, inputs=[img, vin, thr, tuned],
-                  outputs=[out_dmg, out_parts, table, cost_table, notes, last_result]).then(
-            lambda: "", outputs=report_md)
-        report_btn.click(write_report_ui, inputs=last_result, outputs=report_md)
-        shop_btn.click(find_shops_ui, inputs=[shop_loc, shop_radius], outputs=shop_md)
+                    shop_btn = gr.Button("Find shops")
+                    shops = gr.Markdown()
+
+        path = gr.State(None)
+        result = gr.State(None)
+        outputs = [filename, photo, card, table, notes, result, report]
+
+        upload.upload(lambda p: p, inputs=upload, outputs=path).then(
+            analyze, inputs=[path, vin], outputs=outputs).then(report_ui, inputs=result, outputs=report)
+        vin.submit(analyze, inputs=[path, vin], outputs=outputs).then(report_ui, inputs=result, outputs=report)
+        shop_btn.click(find_shops_ui, inputs=[shop_loc, shop_radius], outputs=shops)
+
+        demo.load(None, outputs=dark, js=LOAD_THEME_JS)
+        dark.input(None, inputs=dark, js=TOGGLE_THEME_JS)
     return demo
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--part-checkpoint", default=None, help="part model (defaults to the pipeline's)")
     parser.add_argument("--port", type=int, default=7860)
     args = parser.parse_args()
 
     print("Loading models...")
-    pipeline.load_models(part_checkpoint=args.part_checkpoint)
-    build_ui().launch(server_name="127.0.0.1", server_port=args.port)
+    pipeline.load_models()
+    build_ui().launch(server_name="127.0.0.1", server_port=args.port, theme=THEME, css=CSS)
 
 
 if __name__ == "__main__":

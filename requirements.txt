@@ -4,6 +4,7 @@ torch>=2.13
 torchvision>=0.28
 numpy>=2.5
 pillow>=12.3
+pillow-heif>=1.9
 requests>=2.34
 gradio>=6.32
 huggingface_hub>=2.4

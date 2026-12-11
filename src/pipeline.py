@@ -83,13 +83,13 @@ def analyze_image(image: Image.Image, vin=None, damage_threshold=None, include_m
     if not _loaded:
         raise RuntimeError("Models not loaded. Call load_models() first.")
 
+    vehicle = decode_vin(vin) if vin else None  # first, so a bad VIN fails before the models run
     damage = predict_damage(image, confidence_threshold=damage_threshold, return_masks=True)
     vehicles = detector.detect_vehicles(image)
     target = detector.select_target_vehicle(vehicles, damage)
     damage = damage_on_vehicle(damage, target)
     parts = part_prediction.predict_parts(image)
 
-    vehicle = decode_vin(vin) if vin else None
     assessed = assess(damage, parts)
     result = {
         "vehicle": vehicle,
