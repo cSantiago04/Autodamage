@@ -6,6 +6,7 @@ numpy>=2.5
 pillow>=12.3
 requests>=2.34
 gradio>=6.32
+huggingface_hub>=2.4
 
 # Evaluation, threshold tuning, and training data tools
 pycocotools>=2.0.11

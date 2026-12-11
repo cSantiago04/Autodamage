@@ -20,11 +20,14 @@ from torchvision.models.detection.mask_rcnn import MaskRCNNPredictor
 
 from src.damagedetection.data_loader import get_dataloaders
 
-def build_model(num_classes):
+def build_model(num_classes, pretrained=True):
     """
     Loads pretrained Mask R-CNN and swaps box/mask heads.
+    pretrained=False skips downloading the COCO weights; use it when a trained
+    checkpoint is loaded right after (prediction, evaluation).
     """
-    model = torchvision.models.detection.maskrcnn_resnet50_fpn(weights="DEFAULT")
+    model = torchvision.models.detection.maskrcnn_resnet50_fpn(weights="DEFAULT" if pretrained else None,
+                                                               weights_backbone=None)
 
     in_features = model.roi_heads.box_predictor.cls_score.in_features
     model.roi_heads.box_predictor = FastRCNNPredictor(in_features, num_classes)

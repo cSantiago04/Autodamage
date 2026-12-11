@@ -157,7 +157,7 @@ def main():
     label_to_cat = {}
     for i, n in enumerate(model_classes, start=1):
         label_to_cat[i] = gt_ids.get(n, gt_ids.get(TO_UNIFIED.get(n)))
-    model = build_model(num_classes=len(model_classes) + 1)
+    model = build_model(num_classes=len(model_classes) + 1, pretrained=False)
     model.load_state_dict(torch.load(args.checkpoint, map_location=device))
     model.roi_heads.nms_thresh = args.nms_thresh
     model.to(device)

@@ -2,7 +2,7 @@
 ### Classification of cars and car damage to estimate costs of repairs
 ### By Christian Meraz-Santiago
 ###### Note: I do not include the data folder in the repo, all data links are provided and can be downloaded from the original source.
-###### Model checkpoints (~176 MB each) are not included in the repo; the training commands are below.
+###### Model checkpoints (~176 MB each) are not included in the repo; see Quick start.
 The end goal of this project is to have a deployable where a user can provide an image of a damage on a vehicle and get a prediction of the cost of repairs and be provided with general information about what is damaged, information about the particular vehicle, and locations to get it fixed nearby. Many mechanics/body-shops are infamously known to upcharge unknowing customers, so being able to easily get an estimate of what the repairs should cost along with helpful information should give the user a good idea of what they are in for.
 
 ## How it works
@@ -16,13 +16,35 @@ Photo of the damage (+ optional VIN) -> what's damaged -> which part -> what rep
 6. **Report:** Gemma 4 (local, via Ollama) rewrites the estimate in plain English; every dollar amount is checked against the estimate.
 7. **Shops:** nearby body / collision shops from OpenStreetMap.
 
-## Demo
-A local web page for trying the pipeline on any photo: damage and parts drawn on the image, a table of damage -> part -> repair action, the cost estimate, the decoded vehicle if a VIN is entered, a plain-English report (Gemma via Ollama), and nearby body shops (OpenStreetMap).
+## Quick start (local demo)
+A local web page for trying the pipeline on any photo: damage and parts drawn on the image, a table of damage -> part -> repair action, the cost estimate, the decoded vehicle if a VIN is entered, a plain-English report, and nearby body shops.
+
+**1. Install** (tested with Python 3.14 on Windows)
 ```
+git clone https://github.com/cSantiago04/Autodamage.git && cd Autodamage
+python -m venv .venv
+.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-python -m src.app            # then open http://127.0.0.1:7860
 ```
-Needs these checkpoints in `models/`: `damage_detector/maskrcnn_unified_v3_best.pth` (+ its `.classes.json` and `.thresholds.json`) and `part_detector/maskrcnn_hitl_finetuned_best.pth` (+ `.classes.json`). The report needs Ollama with `gemma4:e4b` (`ollama pull gemma4:e4b`); without it the app uses a template report.
+This installs the CPU build of PyTorch, which is all the demo needs (about 4 s per photo on a laptop/desktop CPU, under 1 s on a GPU). For training, install the CUDA build first from https://pytorch.org/get-started/locally/.
+
+**2. Add the model checkpoints** (not in git, ~176 MB each). Put these five files in `models/`:
+```
+models/damage_detector/maskrcnn_unified_v3_best.pth
+models/damage_detector/maskrcnn_unified_v3_best.classes.json
+models/damage_detector/maskrcnn_unified_v3_best.thresholds.json
+models/part_detector/maskrcnn_hitl_finetuned_best.pth
+models/part_detector/maskrcnn_hitl_finetuned_best.classes.json
+```
+Or train them with the commands in Stage 2 / Stage 2b below. The vehicle detector's weights download automatically on first run (torchvision, ~170 MB).
+
+**3. Run**
+```
+python -m src.app            # then open http://127.0.0.1:7860
+python -m pytest tests/      # optional: 56 tests, no models or network needed
+```
+
+**Optional: plain-English report with Gemma.** Install Ollama (https://ollama.com/download) and run `ollama pull gemma4:e4b`. Without it, the "Write report" button gives a template report built from the same estimate.
 
 ## Repository Structure
 ```

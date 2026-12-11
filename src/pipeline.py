@@ -19,6 +19,7 @@ from src.costestimation.estimator import estimate_from_assessment
 from src.damagedetection import part_prediction
 from src.damagedetection.prediction import load_model as load_damage_model, predict_damage
 from src.damagedetection.repair_action import assess
+from src.model_store import ensure_models
 
 _loaded = False
 _car_identifier = None
@@ -26,12 +27,14 @@ _car_identifier = None
 
 def load_models(car_identifier=None, part_checkpoint=None):
     """
-    Call once at API startup.
+    Call once at API startup. Downloads the default checkpoints first if they're missing
+    (see src/model_store.py).
     car_identifier: None (VIN only), "resnet" (Stanford Cars classifier), or an Ollama
     model name, used to suggest the car from the photo.
     """
     global _loaded, _car_identifier
     _car_identifier = car_identifier
+    ensure_models()
     load_damage_model()
     detector.load_model()
     part_prediction.load_model(part_checkpoint or part_prediction.DEFAULT_CHECKPOINT)

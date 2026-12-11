@@ -30,7 +30,7 @@ def load_model(checkpoint_path=DEFAULT_CHECKPOINT):
     classes = json.load(open(classes_path)) if os.path.exists(classes_path) else PART_CLASSES
     _names = {i + 1: n for i, n in enumerate(classes)}
     _device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    _model = build_model(num_classes=len(classes) + 1)
+    _model = build_model(num_classes=len(classes) + 1, pretrained=False)
     _model.load_state_dict(torch.load(checkpoint_path, map_location=_device))
     _model = _model.to(_device).eval()
     return _model

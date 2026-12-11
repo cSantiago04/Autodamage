@@ -47,7 +47,7 @@ def load_model(checkpoint_path=DEFAULT_CHECKPOINT, nms_thresh=0.3):
     else:
         _thresholds, _default_threshold = {}, 0.5
 
-    _model = build_model(len(classes) + 1)
+    _model = build_model(len(classes) + 1, pretrained=False)
     _model.load_state_dict(torch.load(checkpoint_path, map_location=_device))
     _model = _model.to(_device)
     _model.roi_heads.nms_thresh = nms_thresh
