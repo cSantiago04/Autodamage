@@ -59,7 +59,7 @@ THEME = gr.themes.Base(
 CSS = """
 #title { text-align: center; margin: 8px 0 4px; }
 #title h1 { font-size: 2.6rem; font-weight: 800; letter-spacing: 0.5px; margin: 0; }
-#theme-toggle { position: fixed; top: 14px; right: 22px; z-index: 1000; width: auto !important;
+#theme-toggle { position: absolute; top: 14px; right: 22px; z-index: 1000; width: auto !important;
                 background: transparent !important; border: none !important; }
 #theme-toggle label { gap: 8px; }
 #theme-toggle input[type="checkbox"] {
@@ -73,6 +73,11 @@ CSS = """
 }
 #theme-toggle input[type="checkbox"]:checked { background: #3b63c4 !important; }
 #theme-toggle input[type="checkbox"]:checked::before { transform: translateX(20px); }
+#photo { position: relative; }
+body.dragging #photo { outline: 3px dashed #5aa9e6; outline-offset: 4px; }
+body.dragging #photo::after { content: "Drop photo to analyze"; position: absolute; inset: 0; display: flex;
+  align-items: center; justify-content: center; font-size: 1.4rem; font-weight: 700;
+  background: rgba(90, 169, 230, 0.18); pointer-events: none; z-index: 10; }
 #filename { opacity: 0.75; font-size: 0.9rem; min-height: 1.4em; }
 #cost-card { padding: 18px 20px; border-radius: 12px; background: var(--block-background-fill);
              border: 1px solid var(--block-border-color); }
@@ -93,6 +98,46 @@ TOGGLE_THEME_JS = """(dark) => {
   document.body.classList.toggle('dark', dark);
   localStorage.setItem('autodamage-theme', dark ? 'dark' : 'light');
 }"""
+
+# Ctrl+V or drag-and-drop anywhere on the page: the image is fed to the upload button's file
+# input, so it goes through the same upload -> analyze path. Text pastes (e.g. a VIN) are untouched.
+UPLOAD_JS = """() => {
+  const send = (file) => {
+    const input = document.querySelector('input[data-testid="Upload photo-upload-button"]');
+    if (!file || !input) return;
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  document.addEventListener('paste', (e) => {
+    const items = e.clipboardData ? Array.from(e.clipboardData.items) : [];
+    const item = items.find(i => i.kind === 'file' && i.type.startsWith('image/'));
+    const blob = item && item.getAsFile();
+    if (!blob) return;
+    e.preventDefault();
+    const ext = (blob.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+    send(new File([blob], 'pasted-image.' + ext, { type: blob.type }));
+  });
+  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
+  let depth = 0;
+  document.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e)) return;
+    depth++; document.body.classList.add('dragging');
+  });
+  document.addEventListener('dragleave', (e) => {
+    if (!hasFiles(e)) return;
+    if (--depth <= 0) { depth = 0; document.body.classList.remove('dragging'); }
+  });
+  document.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  document.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0; document.body.classList.remove('dragging');
+    send(e.dataTransfer.files[0]);
+  });
+}"""
+PASTE_HINT = "_or drag a photo onto the page, or paste one with Ctrl+V_"
 
 EMPTY_CARD = ('<div id="cost-card"><div class="label">Estimated repair cost</div>'
               '<div class="amount">&mdash;</div><div class="fine">Upload a photo to get an estimate.</div></div>')
@@ -174,7 +219,7 @@ def damage_rows(result):
 def analyze(path, vin):
     """Returns (filename, damage image, cost card, rows, notes, result, report placeholder)."""
     if not path:
-        return "", None, EMPTY_CARD, [], "", None, ""
+        return PASTE_HINT, None, EMPTY_CARD, [], "", None, ""
     try:
         image = Image.open(path)
         image = ImageOps.exif_transpose(image).convert("RGB")  # phone photos store rotation in EXIF
@@ -198,9 +243,6 @@ def analyze(path, vin):
         notes.append("No vehicle detected in the photo.")
     if not r["damage"]:
         notes.append("No damage detected. Try a closer, well-lit photo of the damaged area.")
-    if any("collision" in d["action_basis"] for d in r["damage"]):
-        notes.append("Repairs were escalated one level: the photo shows signs of a collision "
-                     "(broken lamp / shattered glass, or 4+ separate damages).")
     # unpriced damage is in the table and the missing-VIN hint is on the cost card
     notes += [w for w in r["estimate"]["warnings"] if not w.startswith(("Not priced", "No vehicle make"))]
 
@@ -238,9 +280,9 @@ def build_ui():
 
         with gr.Row(equal_height=False):
             with gr.Column(scale=5):
-                photo = gr.Image(label="Photo", interactive=False, height=520)
+                photo = gr.Image(label="Photo", interactive=False, height=520, elem_id="photo")
                 upload = gr.UploadButton("Upload photo", file_types=PHOTO_TYPES, type="filepath", variant="primary")
-                filename = gr.Markdown(elem_id="filename")
+                filename = gr.Markdown(PASTE_HINT, elem_id="filename")
                 vin = gr.Textbox(label="VIN (optional)", placeholder="17 characters, e.g. 1HGCM82633A004352",
                                  info="Press Enter to update the estimate with the exact vehicle")
             with gr.Column(scale=4):
@@ -279,7 +321,7 @@ def main():
 
     print("Loading models...")
     pipeline.load_models()
-    build_ui().launch(server_name="127.0.0.1", server_port=args.port, theme=THEME, css=CSS)
+    build_ui().launch(server_name="127.0.0.1", server_port=args.port, theme=THEME, css=CSS, js=UPLOAD_JS)
 
 
 if __name__ == "__main__":

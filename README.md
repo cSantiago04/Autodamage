@@ -5,6 +5,13 @@
 ###### Model checkpoints (~176 MB each) are not included in the repo; see Quick start.
 The end goal of this project is to have a deployable where a user can provide an image of a damage on a vehicle and get a prediction of the cost of repairs and be provided with general information about what is damaged, information about the particular vehicle, and locations to get it fixed nearby. Many mechanics/body-shops are infamously known to upcharge unknowing customers, so being able to easily get an estimate of what the repairs should cost along with helpful information should give the user a good idea of what they are in for.
 
+## Demo
+Upload, paste, or drag in a photo of the damage (iPhone HEIC works too) and optionally add the VIN. The page outlines the damage, prices each repair, and writes a plain-English report.
+
+![AutoDamage estimate: damage outlined on the photo, the cost range, the decoded vehicle, and one line per repaired part](docs/images/demo_estimate.png)
+
+![AutoDamage report: the plain-English report written from the estimate, with questions to ask the body shop](docs/images/demo_report.png)
+
 ## How it works
 Photo of the damage (+ optional VIN) -> what's damaged -> which part -> what repair -> what it should cost -> a plain-English report and nearby body shops.
 
@@ -17,7 +24,7 @@ Photo of the damage (+ optional VIN) -> what's damaged -> which part -> what rep
 7. **Shops:** nearby body / collision shops from OpenStreetMap.
 
 ## Quick start (local demo)
-A local web page for trying the pipeline on any photo: damage and parts drawn on the image, a table of damage -> part -> repair action, the cost estimate, the decoded vehicle if a VIN is entered, a plain-English report, and nearby body shops.
+Runs the demo page above on your own machine (nothing is uploaded anywhere except the VIN to NHTSA and, if you search for shops, the location to OpenStreetMap).
 
 **1. Install** (tested with Python 3.14 on Windows)
 ```
@@ -104,6 +111,7 @@ Autodamage/
 │   ├── test_part_prediction.py            # pytest tests for duplicate-part suppression
 │   ├── test_report.py                     # pytest tests for the report + dollar-amount check
 │   └── test_shops.py                      # pytest tests for the shop finder (network mocked)
+├── docs/images/                           # README screenshots
 ├── labels/
 │   └── severity_labels.csv                # Hand severity labels for CarDD test damages
 ├── .gitignore
