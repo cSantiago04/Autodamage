@@ -71,12 +71,15 @@ class DamageDataset(Dataset):
     Returns (image, target) pairs, where target is a dictionary containing 'boxes', 'labels', and 'masks', 'image_idx', 'area', 'iscrowd'.
     """
 
-    def __init__(self, coco_data, img_dir, transform=None):
+    def __init__(self, coco_data, img_dir, transform=None, include_empty=False, oversample=None):
         """
         Args:
             coco_data (dict): COCO-format annotations loaded from a JSON file.
             img_dir (str): Directory containing the images.
             transform (callable, optional): A function/transform to apply to the images and targets.
+            include_empty (bool): Keep images with no annotations (negative examples).
+            oversample (dict, optional): {image "source" tag: factor}; images from that source
+                appear factor times per epoch (e.g. {"hitl": 3}).
         """
         self.img_dir = img_dir
         self.transform = transform
@@ -88,7 +91,14 @@ class DamageDataset(Dataset):
         for anno in coco_data['annotations']:
             self.annotations_by_image.setdefault(anno['image_id'], []).append(anno)
 
-        self.image_ids = [img_id for img_id in self.images if img_id in self.annotations_by_image]
+        self.image_ids = [img_id for img_id in self.images
+                          if include_empty or img_id in self.annotations_by_image]
+        if oversample:
+            extra = []
+            for img_id in self.image_ids:
+                factor = oversample.get(self.images[img_id].get("source"), 1)
+                extra += [img_id] * (factor - 1)
+            self.image_ids += extra
 
     def __len__(self):
         """
@@ -108,7 +118,7 @@ class DamageDataset(Dataset):
         """
         image_id = self.image_ids[idx]
         img_info = self.images[image_id]
-        annos = self.annotations_by_image[image_id]
+        annos = self.annotations_by_image.get(image_id, [])
 
         img_path = os.path.join(self.img_dir, img_info['file_name'])
         img = Image.open(img_path).convert("RGB")
@@ -123,6 +133,10 @@ class DamageDataset(Dataset):
             masks.append(polygon_to_mask(anno['segmentation'], height, width))
             areas.append(anno['area'])
             iscrowd.append(anno.get('iscrowd', 0))
+
+        if not annos:  # negative example: empty targets with the right shapes
+            boxes = torch.zeros((0, 4), dtype=torch.float32)
+            masks = np.zeros((0, height, width), dtype=np.uint8)
 
         target = {
             'boxes': tv_tensors.BoundingBoxes(boxes, format="XYXY", canvas_size=(height, width)),
@@ -153,13 +167,20 @@ def collate_fn(batch):
 
     return tuple(zip(*batch))
 
-def get_dataloaders(data_root="data/CarDD_release/CarDD_release/CarDD_COCO", batch_size=4):
+def get_dataloaders(data_root="data/CarDD_release/CarDD_release/CarDD_COCO", batch_size=4,
+                    img_dir_pattern="{split}2017", include_empty=False, oversample=None):
     """
-    Builds train/val/test DataLoaders for damage detection on CarDD.
+    Builds train/val/test DataLoaders for any COCO-format segmentation dataset laid out as
+    <data_root>/annotations/instances_<split>2017.json (CarDD's layout). Used for both
+    damage detection (CarDD) and car-part segmentation (Carparts-seg).
 
     Args:
         data_root (str): Root directory of the dataset.
         batch_size (int): Number of samples in each batch.
+        img_dir_pattern (str): Image folder for each split, relative to data_root.
+            "{split}2017" for CarDD, "images/{split}" for Carparts-seg.
+        include_empty (bool): Keep images without annotations (negatives) in train/val/test.
+        oversample (dict, optional): {source tag: factor} for the TRAIN split only.
 
     Returns:
         tuple: (train_loader, val_loader, test_loader, category_names) where each loader is a DataLoader and category_names is a dictionary mapping category IDs to names.
@@ -170,15 +191,13 @@ def get_dataloaders(data_root="data/CarDD_release/CarDD_release/CarDD_COCO", bat
     val_coco = load_coco_annotations(os.path.join(annotations_dir, "instances_val2017.json"))
     test_coco = load_coco_annotations(os.path.join(annotations_dir, "instances_test2017.json"))
 
-    train_dataset = DamageDataset(
-        train_coco, os.path.join(data_root, "train2017"), transform=get_transform(train=True)
-    )
-    val_dataset = DamageDataset(
-        val_coco, os.path.join(data_root, "val2017"), transform=get_transform(train=False)
-    )
-    test_dataset = DamageDataset(
-        test_coco, os.path.join(data_root, "test2017"), transform=get_transform(train=False)
-    )
+    img_dir = lambda split: os.path.join(data_root, img_dir_pattern.format(split=split))
+    train_dataset = DamageDataset(train_coco, img_dir("train"), transform=get_transform(train=True),
+                                  include_empty=include_empty, oversample=oversample)
+    val_dataset = DamageDataset(val_coco, img_dir("val"), transform=get_transform(train=False),
+                                include_empty=include_empty)
+    test_dataset = DamageDataset(test_coco, img_dir("test"), transform=get_transform(train=False),
+                                 include_empty=include_empty)
 
     train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, collate_fn=collate_fn)
     val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, collate_fn=collate_fn)

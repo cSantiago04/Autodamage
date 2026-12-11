@@ -1,3 +1,15 @@
+#Data - too large for the repo, can be downloaded from the original sources (see README)
+data/
+
+#Model checkpoints - too large for the repo (~176 MB each), can be retrained (see README)
+models/
+
+#Evaluation outputs - cached detections, metrics, logs
+results/
+
+#Secrets
+.env
+
 #Virtual Environment
 .venv/
 
@@ -5,16 +17,15 @@
 __pycache__/
 *.pyc
 
+#Pytest
+.pytest_cache/
+
 #Jupyter Notebook
 .ipynb_checkpoints/
 
-#data - data is too large to be stored in the repo, and can be downloaded from the original source
-data/
-
 #Visual Studio Code
 .vscode/
+
+#Windows / OneDrive
 Thumbs.db
 desktop.ini
-
-#Model checkpoints
-models/
